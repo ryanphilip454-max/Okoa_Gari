@@ -1,0 +1,85 @@
+import type { HTMLAttributes, ReactNode } from "react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import {
+  Cancel01Icon,
+  CheckmarkBadge01Icon,
+  CheckmarkCircle02Icon,
+  Search01Icon,
+  TruckDeliveryIcon,
+} from "@hugeicons/core-free-icons";
+import styles from "./Badge.module.css";
+
+export type BadgeStatus =
+  | "searching"
+  | "accepted"
+  | "on-the-way"
+  | "completed"
+  | "cancelled";
+
+type BadgeConfig = {
+  label: string;
+  icon: IconSvgElement;
+  className: string;
+};
+
+const BADGE_CONFIG: Record<BadgeStatus, BadgeConfig> = {
+  searching: {
+    label: "Searching",
+    icon: Search01Icon,
+    className: styles.searching,
+  },
+  accepted: {
+    label: "Accepted",
+    icon: CheckmarkCircle02Icon,
+    className: styles.accepted,
+  },
+  "on-the-way": {
+    label: "On the way",
+    icon: TruckDeliveryIcon,
+    className: styles.onTheWay,
+  },
+  completed: {
+    label: "Completed",
+    icon: CheckmarkBadge01Icon,
+    className: styles.completed,
+  },
+  cancelled: {
+    label: "Cancelled",
+    icon: Cancel01Icon,
+    className: styles.cancelled,
+  },
+};
+
+export type BadgeProps = Omit<HTMLAttributes<HTMLSpanElement>, "children"> & {
+  status: BadgeStatus;
+  children?: ReactNode;
+  showIcon?: boolean;
+};
+
+export function Badge({
+  status,
+  children,
+  showIcon = true,
+  className,
+  ...rest
+}: BadgeProps) {
+  const config = BADGE_CONFIG[status];
+  const classes = [styles.badge, config.className, className]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <span {...rest} className={classes}>
+      {showIcon ? (
+        <HugeiconsIcon
+          icon={config.icon}
+          size={14}
+          strokeWidth={2}
+          className={styles.icon}
+          aria-hidden="true"
+        />
+      ) : null}
+      <span>{children ?? config.label}</span>
+    </span>
+  );
+}
