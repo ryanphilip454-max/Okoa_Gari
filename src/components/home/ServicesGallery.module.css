@@ -1,0 +1,222 @@
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.65fr);
+  align-items: start;
+  gap: clamp(32px, 5vw, 80px);
+  margin-top: clamp(40px, 5vw, 72px);
+}
+
+.indexColumn {
+  min-width: 0;
+}
+
+.indexKey {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+
+.indexLine {
+  flex: 1;
+  height: 1px;
+  background-color: var(--color-border);
+}
+
+.indexList {
+  margin-top: var(--space-6);
+}
+
+.indexButton {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 16px;
+  padding-block: 18px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  color: var(--color-text-muted);
+  transition: color var(--transition-fast);
+}
+
+.indexButton:focus-visible {
+  outline-color: var(--color-navy);
+}
+
+.indexNumber {
+  flex-shrink: 0;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.indexTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: clamp(1.25rem, 1.9vw, 1.75rem);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
+.indexMarker {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  background-color: var(--color-orange);
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+}
+
+.indexButtonActive {
+  color: var(--color-navy);
+}
+
+.indexButtonActive .indexMarker {
+  opacity: 1;
+}
+
+.indexNote {
+  max-width: 28ch;
+  margin-top: var(--space-6);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+.panels {
+  display: flex;
+  gap: 12px;
+  height: clamp(360px, 40vw, 480px);
+  min-width: 0;
+}
+
+.panel {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-frame, 10px);
+  background-color: var(--color-navy);
+  color: var(--color-text-inverse);
+  text-align: left;
+  transition: flex-grow 350ms ease;
+}
+
+.panel:focus-visible {
+  outline: 3px solid var(--color-text-inverse);
+  outline-offset: -4px;
+}
+
+.panelActive {
+  flex-grow: 2.8;
+}
+
+.panelPhoto {
+  z-index: 0;
+}
+
+/* Keep the subject centred in wide panels and in the narrow side strips. */
+.flatbedPhoto {
+  object-position: 53% 30%;
+}
+
+.hookPhoto {
+  object-position: 53% 41%;
+}
+
+.roadsidePhoto {
+  object-position: 51% 26%;
+}
+
+.panelShade {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    180deg,
+    rgba(11, 31, 58, 0.08) 0%,
+    rgba(11, 31, 58, 0.35) 55%,
+    rgba(11, 31, 58, 0.92) 100%
+  );
+  pointer-events: none;
+}
+
+.panelCaption {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: clamp(16px, 2.4vw, 32px);
+}
+
+.panelNumber {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: #c2cede;
+}
+
+.panelTitle {
+  font-size: clamp(1.125rem, 1.8vw, 1.5rem);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  opacity: 0;
+  transition: opacity var(--transition-base);
+}
+
+.panelDescription {
+  max-width: 44ch;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #c2cede;
+  opacity: 0;
+  transition: opacity var(--transition-base);
+}
+
+.panelActive .panelTitle,
+.panelActive .panelDescription {
+  opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .indexButton:hover {
+    color: var(--color-navy);
+  }
+}
+
+@media (max-width: 1023px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 36px;
+  }
+
+  .panels {
+    height: clamp(340px, 46vw, 440px);
+  }
+}
+
+@media (max-width: 767px) {
+  .panels {
+    flex-direction: column;
+    height: auto;
+    gap: 16px;
+  }
+
+  .panel,
+  .panelActive {
+    flex: none;
+    height: auto;
+    aspect-ratio: 4 / 3;
+  }
+
+  .panel:not(.panelActive) .panelTitle,
+  .panel:not(.panelActive) .panelDescription {
+    opacity: 1;
+  }
+}
