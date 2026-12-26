@@ -3,15 +3,21 @@ import type { Metadata } from "next";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { DashboardPlaceholder } from "@/components/auth/DashboardPlaceholder";
+import { DriverDashboard } from "@/components/driver/DriverDashboard";
 import { getProfileForUser } from "@/lib/auth/profile";
 import { getHomePath, getSignInPath } from "@/lib/auth/roles";
+import {
+  isTruckType,
+  toTruckSummary,
+  type TruckSummary,
+} from "@/lib/driver/trucks";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
   title: "Driver dashboard | Okoa Gari",
 };
 
-async function DriverDashboard() {
+async function DriverDashboardPage() {
   await connection();
   const supabase = await createClient();
   const { data, error } = await supabase.auth.getClaims();
@@ -20,7 +26,8 @@ async function DriverDashboard() {
     redirect(getSignInPath("driver"));
   }
 
-  const profileResult = await getProfileForUser(supabase, data.claims.sub);
+  const userId = data.claims.sub;
+  const profileResult = await getProfileForUser(supabase, userId);
 
   if (profileResult.status !== "ok") {
     redirect(getSignInPath("driver"));
@@ -30,11 +37,27 @@ async function DriverDashboard() {
     redirect(getHomePath(profileResult.profile.role));
   }
 
+  const { data: truckRow } = await supabase
+    .from("trucks")
+    .select("id, plate, type, is_approved, is_available")
+    .eq("driver_id", userId)
+    .maybeSingle();
+
+  let truck: TruckSummary | null = null;
+  if (
+    truckRow &&
+    isTruckType(truckRow.type) &&
+    typeof truckRow.is_approved === "boolean" &&
+    typeof truckRow.is_available === "boolean"
+  ) {
+    truck = toTruckSummary(truckRow);
+  }
+
   return (
-    <DashboardPlaceholder
-      role="driver"
+    <DriverDashboard
       name={profileResult.profile.fullName ?? undefined}
-      email={data.claims.email}
+      email={typeof data.claims.email === "string" ? data.claims.email : undefined}
+      truck={truck}
     />
   );
 }
@@ -42,7 +65,7 @@ async function DriverDashboard() {
 export default function DriverPage() {
   return (
     <Suspense fallback={<DashboardPlaceholder role="driver" loading />}>
-      <DriverDashboard />
+      <DriverDashboardPage />
     </Suspense>
   );
 }

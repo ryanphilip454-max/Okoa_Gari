@@ -4,6 +4,7 @@ import {
   Cancel01Icon,
   CheckmarkBadge01Icon,
   CheckmarkCircle02Icon,
+  Clock01Icon,
   Search01Icon,
   TruckDeliveryIcon,
 } from "@hugeicons/core-free-icons";
@@ -14,7 +15,9 @@ export type BadgeStatus =
   | "accepted"
   | "on-the-way"
   | "completed"
-  | "cancelled";
+  | "cancelled"
+  | "awaiting-approval"
+  | "approved";
 
 type BadgeConfig = {
   label: string;
@@ -47,6 +50,16 @@ const BADGE_CONFIG: Record<BadgeStatus, BadgeConfig> = {
     label: "Cancelled",
     icon: Cancel01Icon,
     className: styles.cancelled,
+  },
+  "awaiting-approval": {
+    label: "Awaiting approval",
+    icon: Clock01Icon,
+    className: styles.searching,
+  },
+  approved: {
+    label: "Approved",
+    icon: CheckmarkCircle02Icon,
+    className: styles.completed,
   },
 };
 
