@@ -3,8 +3,11 @@ import type { Metadata } from "next";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { DashboardPlaceholder } from "@/components/auth/DashboardPlaceholder";
+import { CustomerFlow } from "@/components/customer/CustomerFlow";
+import { loadCustomerState } from "@/lib/customer/state";
 import { getProfileForUser } from "@/lib/auth/profile";
 import { getHomePath, getSignInPath } from "@/lib/auth/roles";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -20,7 +23,8 @@ async function CustomerDashboard() {
     redirect(getSignInPath("customer"));
   }
 
-  const profileResult = await getProfileForUser(supabase, data.claims.sub);
+  const userId = data.claims.sub;
+  const profileResult = await getProfileForUser(supabase, userId);
 
   if (profileResult.status !== "ok") {
     redirect(getSignInPath("customer"));
@@ -30,11 +34,16 @@ async function CustomerDashboard() {
     redirect(getHomePath(profileResult.profile.role));
   }
 
+  const initialState = await loadCustomerState(createAdminClient(), userId);
+
   return (
-    <DashboardPlaceholder
-      role="customer"
+    <CustomerFlow
+      customerId={userId}
       name={profileResult.profile.fullName ?? undefined}
-      email={data.claims.email}
+      email={
+        typeof data.claims.email === "string" ? data.claims.email : undefined
+      }
+      initialState={initialState}
     />
   );
 }
