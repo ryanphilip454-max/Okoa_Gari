@@ -7,10 +7,9 @@ import {
   TruckDeliveryIcon,
 } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/Button";
+import { kes } from "@/components/jobs/format";
 import type { NearbyTruck, OfferSummary } from "@/lib/customer/types";
 import styles from "./CustomerFlow.module.css";
-
-const kes = (amount: number) => `KES ${amount.toLocaleString("en-KE")}`;
 
 type TrucksStepProps = {
   trucks: NearbyTruck[];
@@ -55,8 +54,9 @@ export function TrucksStep({
       ? `${inactiveOffer.driverName} (${inactiveOffer.plate}) declined: “${inactiveOffer.reason}”. Choose another truck below.`
       : `${inactiveOffer.driverName} (${inactiveOffer.plate}) declined your request. Choose another truck below.`;
   } else if (inactiveOffer?.status === "expired") {
-    previousOfferMessage =
-      "The previous driver did not respond in time, so the offer expired. Choose another truck below.";
+    previousOfferMessage = inactiveOffer.reason
+      ? `${inactiveOffer.reason} Choose another truck below.`
+      : "The previous driver did not respond in time, so the offer expired. Choose another truck below.";
   }
 
   return (

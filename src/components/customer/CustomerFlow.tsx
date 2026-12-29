@@ -7,6 +7,7 @@ import {
   CheckmarkCircle02Icon,
   Clock01Icon,
   Logout01Icon,
+  PhoneCallIcon,
 } from "@hugeicons/core-free-icons";
 import {
   calculateQuote,
@@ -17,10 +18,21 @@ import {
   getCustomerState,
 } from "@/app/customer/actions";
 import { signOut } from "@/app/auth/actions";
-import { Badge } from "@/components/Badge";
+import { Badge, type BadgeStatus } from "@/components/Badge";
 import { Button } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { PageContainer } from "@/components/PageContainer";
+import {
+  formatClockTime,
+  formatCountdown,
+  formatRelativeTime,
+  kes,
+} from "@/components/jobs/format";
+import { StatusTimeline } from "@/components/jobs/StatusTimeline";
+import {
+  CUSTOMER_TRACKING_LOCATION_INTERVAL_MS,
+  useLiveLocation,
+} from "@/lib/location/useLiveLocation";
 import { createClient } from "@/lib/supabase/client";
 import type {
   CustomerState,
@@ -32,6 +44,7 @@ import type {
 import { pinLabel } from "@/lib/customer/validation";
 import { TRUCK_TYPE_LABELS } from "@/lib/driver/trucks";
 import { DetailsStep, type TowDetails } from "./DetailsStep";
+import { LazyTripMap } from "./LazyTripMap";
 import { LocationsStep } from "./LocationsStep";
 import { QuoteStep } from "./QuoteStep";
 import { TrucksStep } from "./TrucksStep";
@@ -39,7 +52,15 @@ import type { MapField } from "./TripMap";
 import styles from "./CustomerFlow.module.css";
 
 type FlowStep = "details" | "locations" | "quote" | "trucks";
-type View = FlowStep | "waiting" | "accepted" | "cancelled" | "other";
+type View =
+  | FlowStep
+  | "waiting"
+  | "deposit"
+  | "active"
+  | "delivered"
+  | "completed"
+  | "cancelled"
+  | "other";
 
 type CustomerFlowProps = {
   customerId: string;
@@ -53,6 +74,7 @@ const EMPTY_STATE: CustomerState = {
   offers: [],
   activeOffer: null,
   latestInactiveOffer: null,
+  assignedTruck: null,
 };
 
 const INITIAL_DETAILS: TowDetails = {
@@ -62,14 +84,19 @@ const INITIAL_DETAILS: TowDetails = {
   type: "flatbed",
 };
 
-const kes = (amount: number) => `KES ${amount.toLocaleString("en-KE")}`;
+const ACTIVE_HEADINGS: Record<string, string> = {
+  accepted: "Deposit paid — driver preparing",
+  on_the_way: "Driver is on the way",
+  arrived: "Driver has arrived at pickup",
+  towing: "Your vehicle is being towed",
+};
 
-function formatCountdown(ms: number | null): string {
-  if (ms === null) return "…";
-  const seconds = Math.ceil(ms / 1000);
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
-}
+const ACTIVE_BADGES: Record<string, BadgeStatus> = {
+  accepted: "accepted",
+  on_the_way: "on-the-way",
+  arrived: "arrived",
+  towing: "towing",
+};
 
 function toNearbyTruck(value: unknown): NearbyTruck | null {
   if (typeof value !== "object" || value === null) return null;
@@ -118,7 +145,6 @@ export function CustomerFlow({
   const [nowMs, setNowMs] = useState<number | null>(null);
   const expiredSyncRef = useRef<string | null>(null);
 
-  const requestId = state.request?.id;
   const originLat = state.request?.pickup.lat ?? pickup?.lat;
   const originLng = state.request?.pickup.lng ?? pickup?.lng;
   const truckType = state.request?.truckType ?? details.type;
@@ -128,33 +154,18 @@ export function CustomerFlow({
     if (result.ok) setState(result.state);
   }, []);
 
-  // Realtime updates on requests and job_offers, with a refetch on reconnect.
+  // Realtime delivery on requests, offers, assigned truck location and
+  // payments, with a refetch on reconnect and tab visibility. No column
+  // filters: these tables use primary-key replica identity, so Realtime
+  // rejects non-PK filters. RLS scopes events to this customer.
   useEffect(() => {
     const supabase = createClient();
     const channel = supabase.channel(`customer-flow-${customerId}`);
 
-    channel.on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "requests",
-        filter: `customer_id=eq.${customerId}`,
-      },
-      () => {
-        void refetch();
-      },
-    );
-
-    if (requestId) {
+    for (const table of ["requests", "job_offers", "payments", "trucks"]) {
       channel.on(
         "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "job_offers",
-          filter: `request_id=eq.${requestId}`,
-        },
+        { event: "*", schema: "public", table },
         () => {
           void refetch();
         },
@@ -171,35 +182,70 @@ export function CustomerFlow({
       }
     });
 
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") void refetch();
+    }
+
+    function onOnline() {
+      void refetch();
+    }
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", onOnline);
+
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", onOnline);
       void supabase.removeChannel(channel);
     };
-  }, [customerId, requestId, refetch]);
+  }, [customerId, refetch]);
 
   const activeOffer = state.activeOffer;
   const activeOfferId = activeOffer?.id;
-  const expiresAtMs = activeOffer ? Date.parse(activeOffer.expiresAt) : 0;
+  const depositDueAt = state.request?.depositDueAt ?? null;
+  const isAwaitingDeposit = state.request?.status === "awaiting_deposit";
+  const countdownKey = activeOfferId
+    ? `offer:${activeOfferId}`
+    : isAwaitingDeposit && depositDueAt
+      ? `deposit:${state.request?.id}:${depositDueAt}`
+      : null;
+  const countdownEndMs = activeOffer
+    ? Date.parse(activeOffer.expiresAt)
+    : depositDueAt
+      ? Date.parse(depositDueAt)
+      : 0;
+  const isActiveTrackingView = [
+    "accepted",
+    "on_the_way",
+    "arrived",
+    "towing",
+  ].includes(state.request?.status ?? "");
 
   useEffect(() => {
-    if (!activeOfferId) return;
+    if (!countdownKey && !isActiveTrackingView) return;
+    const initial = setTimeout(() => setNowMs(Date.now()), 0);
     const timer = setInterval(() => setNowMs(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, [activeOfferId]);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(timer);
+    };
+  }, [countdownKey, isActiveTrackingView]);
 
   const remainingMs =
-    activeOfferId && nowMs !== null
-      ? Math.max(0, expiresAtMs - nowMs)
+    countdownKey && nowMs !== null
+      ? Math.max(0, countdownEndMs - nowMs)
       : null;
 
+  // Treat expired offers and deposit windows as expired even before cron runs.
   useEffect(() => {
-    if (!activeOfferId || remainingMs === null || remainingMs > 0) return;
-    if (expiredSyncRef.current === activeOfferId) return;
-    expiredSyncRef.current = activeOfferId;
+    if (!countdownKey || remainingMs === null || remainingMs > 0) return;
+    if (expiredSyncRef.current === countdownKey) return;
+    expiredSyncRef.current = countdownKey;
     void (async () => {
       const result = await expireStaleOffer();
       if (result.ok) setState(result.state);
     })();
-  }, [activeOfferId, remainingMs]);
+  }, [countdownKey, remainingMs]);
 
   const loadNearby = useCallback(async () => {
     if (originLat === undefined || originLng === undefined) return;
@@ -240,18 +286,35 @@ export function CustomerFlow({
   const view: View = (() => {
     if (justCancelled) return "cancelled";
     if (!state.request) return step;
-    if (state.request.status === "cancelled") return "cancelled";
-    if (state.request.status === "searching") {
-      return activeOffer ? "waiting" : "trucks";
+    switch (state.request.status) {
+      case "cancelled":
+        return "cancelled";
+      case "searching":
+        return activeOffer ? "waiting" : "trucks";
+      case "awaiting_deposit":
+        return "deposit";
+      case "accepted":
+      case "on_the_way":
+      case "arrived":
+      case "towing":
+        return "active";
+      case "delivered":
+        return "delivered";
+      case "completed":
+        return "completed";
+      default:
+        return "other";
     }
-    if (
-      state.request.status === "accepted" ||
-      state.request.status === "awaiting_deposit"
-    ) {
-      return "accepted";
-    }
-    return "other";
   })();
+
+  // Share the customer's location only during accepted / on_the_way jobs.
+  const shouldShareLocation =
+    state.request?.status === "accepted" ||
+    state.request?.status === "on_the_way";
+  const { message: locationMessage } = useLiveLocation({
+    enabled: shouldShareLocation,
+    intervalMs: CUSTOMER_TRACKING_LOCATION_INTERVAL_MS,
+  });
 
   useEffect(() => {
     if (view !== "trucks") return;
@@ -537,21 +600,191 @@ export function CustomerFlow({
               </div>
             ) : null}
 
-            {view === "accepted" && state.request ? (
+            {view === "deposit" && state.request ? (
               <div className={styles.step}>
                 <div className={styles.intro}>
-                  <h2>Accepted, payment comes next</h2>
+                  <h2>Driver accepted — pay the deposit</h2>
                   <p>
-                    {acceptedOffer
-                      ? `${acceptedOffer.driverName} (${acceptedOffer.plate}) accepted your request.`
-                      : "A driver accepted your request."}
+                    {state.assignedTruck
+                      ? `${state.assignedTruck.driverName} (${state.assignedTruck.plate}) accepted your request.`
+                      : acceptedOffer
+                        ? `${acceptedOffer.driverName} (${acceptedOffer.plate}) accepted your request.`
+                        : "A driver accepted your request."}
                   </p>
                 </div>
-                <Badge status="accepted" />
+                <Badge status="awaiting-deposit" />
+
+                <div className={styles.countdown} role="timer" aria-live="off">
+                  <HugeiconsIcon
+                    icon={Clock01Icon}
+                    size={20}
+                    strokeWidth={2}
+                    aria-hidden="true"
+                  />
+                  <span>{formatCountdown(remainingMs)}</span>
+                  <span className={styles.countdownLabel}>to pay deposit</span>
+                </div>
+
+                {state.assignedTruck ? (
+                  <div className={styles.driverContact}>
+                    <p className={styles.contactLabel}>Your driver</p>
+                    <p className={styles.contactName}>
+                      {state.assignedTruck.driverName} · {state.assignedTruck.plate}
+                    </p>
+                    <a
+                      href={`tel:${state.assignedTruck.driverPhone}`}
+                      className={styles.callLink}
+                    >
+                      <HugeiconsIcon
+                        icon={PhoneCallIcon}
+                        size={18}
+                        strokeWidth={2}
+                        aria-hidden="true"
+                      />
+                      <span>{state.assignedTruck.driverPhone}</span>
+                    </a>
+                    <p className={styles.hint}>Tap the number to call</p>
+                  </div>
+                ) : null}
+
                 <p className={styles.notice} role="status">
-                  Payment steps will appear here in the next phase.
+                  Paystack M-Pesa deposit payment will appear here in the next
+                  phase. Pay the {kes(state.request.depositAmount)} deposit
+                  within 5 minutes or the truck is released and you can choose
+                  another one.
                 </p>
+
                 <dl className={styles.quoteList}>
+                  <div className={styles.quoteRow}>
+                    <dt>Road distance</dt>
+                    <dd>{state.request.distanceKm.toFixed(2)} km</dd>
+                  </div>
+                  <div className={styles.quoteRow}>
+                    <dt>Total</dt>
+                    <dd>{kes(state.request.totalAmount)}</dd>
+                  </div>
+                  <div className={styles.quoteRow}>
+                    <dt>30% deposit</dt>
+                    <dd>{kes(state.request.depositAmount)}</dd>
+                  </div>
+                  <div className={styles.quoteRow}>
+                    <dt>Balance after deposit</dt>
+                    <dd>
+                      {kes(state.request.totalAmount - state.request.depositAmount)}
+                    </dd>
+                  </div>
+                </dl>
+
+                <LazyTripMap
+                  pickup={state.request.pickup}
+                  dropoff={state.request.dropoff}
+                  route={[]}
+                  activeField="pickup"
+                  onMapClick={() => undefined}
+                  onMarkerDrag={() => undefined}
+                  readOnly
+                />
+
+                {error ? (
+                  <p className={styles.error} role="alert">
+                    {error}
+                  </p>
+                ) : null}
+
+                <Button
+                  type="button"
+                  variant="danger"
+                  fullWidth
+                  leadingIcon={Cancel01Icon}
+                  loading={busy}
+                  loadingText="Cancelling"
+                  onClick={() => void handleCancel()}
+                >
+                  Cancel request
+                </Button>
+              </div>
+            ) : null}
+
+            {view === "active" && state.request ? (
+              <div className={styles.step}>
+                <div className={styles.intro}>
+                  <h2>{ACTIVE_HEADINGS[state.request.status] ?? "Your tow"}</h2>
+                  <p>
+                    {state.assignedTruck
+                      ? `${state.assignedTruck.driverName} in ${state.assignedTruck.plate} is handling your tow.`
+                      : "Your assigned driver is handling your tow."}
+                  </p>
+                </div>
+                <Badge status={ACTIVE_BADGES[state.request.status] ?? "accepted"} />
+
+                {state.assignedTruck ? (
+                  <div className={styles.driverContact}>
+                    <p className={styles.contactLabel}>Your driver</p>
+                    <p className={styles.contactName}>
+                      {state.assignedTruck.driverName} · {state.assignedTruck.plate}
+                    </p>
+                    <a
+                      href={`tel:${state.assignedTruck.driverPhone}`}
+                      className={styles.callLink}
+                    >
+                      <HugeiconsIcon
+                        icon={PhoneCallIcon}
+                        size={18}
+                        strokeWidth={2}
+                        aria-hidden="true"
+                      />
+                      <span>{state.assignedTruck.driverPhone}</span>
+                    </a>
+                    <p className={styles.hint}>Tap the number to call</p>
+                  </div>
+                ) : null}
+
+                <StatusTimeline currentStatus={state.request.status} />
+
+                <div className={styles.trackingMeta}>
+                  <p>
+                    <strong>Truck location last updated:</strong>{" "}
+                    {formatClockTime(state.assignedTruck?.locationAt ?? null)} (
+                    {formatRelativeTime(
+                      state.assignedTruck?.locationAt ?? null,
+                      nowMs,
+                    )}
+                    )
+                  </p>
+                  {locationMessage ? (
+                    <p className={styles.error} role="alert">
+                      {locationMessage}
+                    </p>
+                  ) : null}
+                  <p className={styles.hint}>
+                    Keep this page open. Live location updates only while the app
+                    is open.
+                  </p>
+                </div>
+
+                <LazyTripMap
+                  pickup={state.request.pickup}
+                  dropoff={state.request.dropoff}
+                  route={[]}
+                  activeField="pickup"
+                  onMapClick={() => undefined}
+                  onMarkerDrag={() => undefined}
+                  readOnly
+                  truckLocation={
+                    state.assignedTruck?.lat !== null &&
+                    state.assignedTruck?.lng !== null &&
+                    state.assignedTruck?.lat !== undefined &&
+                    state.assignedTruck?.lng !== undefined
+                      ? { lat: state.assignedTruck.lat, lng: state.assignedTruck.lng }
+                      : null
+                  }
+                />
+
+                <dl className={styles.quoteList}>
+                  <div className={styles.quoteRow}>
+                    <dt>Road distance</dt>
+                    <dd>{state.request.distanceKm.toFixed(2)} km</dd>
+                  </div>
                   <div className={styles.quoteRow}>
                     <dt>Total</dt>
                     <dd>{kes(state.request.totalAmount)}</dd>
@@ -561,6 +794,43 @@ export function CustomerFlow({
                     <dd>{kes(state.request.depositAmount)}</dd>
                   </div>
                 </dl>
+              </div>
+            ) : null}
+
+            {view === "delivered" && state.request ? (
+              <div className={styles.step}>
+                <div className={styles.intro}>
+                  <h2>Your vehicle has been delivered</h2>
+                  <p>
+                    {state.assignedTruck
+                      ? `${state.assignedTruck.driverName} (${state.assignedTruck.plate}) marked the job delivered.`
+                      : "Your tow driver marked the job delivered."}
+                  </p>
+                </div>
+                <Badge status="delivered" />
+                <StatusTimeline currentStatus="delivered" />
+                <dl className={styles.quoteList}>
+                  <div className={styles.quoteRow}>
+                    <dt>Total</dt>
+                    <dd>{kes(state.request.totalAmount)}</dd>
+                  </div>
+                  <div className={styles.quoteRow}>
+                    <dt>30% deposit</dt>
+                    <dd>{kes(state.request.depositAmount)}</dd>
+                  </div>
+                  <div className={styles.quoteRow}>
+                    <dt>Balance due</dt>
+                    <dd>
+                      {kes(state.request.totalAmount - state.request.depositAmount)}
+                    </dd>
+                  </div>
+                </dl>
+                <p className={styles.notice} role="status">
+                  Balance due:{" "}
+                  {kes(state.request.totalAmount - state.request.depositAmount)}.
+                  Paystack balance payment and your receipt arrive in the next
+                  phase.
+                </p>
               </div>
             ) : null}
 
@@ -582,14 +852,24 @@ export function CustomerFlow({
               </div>
             ) : null}
 
+            {view === "completed" && state.request ? (
+              <div className={styles.step}>
+                <div className={styles.intro}>
+                  <h2>Tow completed</h2>
+                  <p>
+                    Payment and receipt for this job will appear here in the next
+                    phase.
+                  </p>
+                </div>
+                <Badge status="completed" />
+              </div>
+            ) : null}
+
             {view === "other" && state.request ? (
               <div className={styles.step}>
                 <div className={styles.intro}>
                   <h2>Your tow is in progress</h2>
-                  <p>
-                    Status: {state.request.status.replaceAll("_", " ")}. Driver
-                    tools and tracking arrive in the next phase.
-                  </p>
+                  <p>Status: {state.request.status.replaceAll("_", " ")}.</p>
                 </div>
               </div>
             ) : null}

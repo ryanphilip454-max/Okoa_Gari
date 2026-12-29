@@ -1,159 +1,68 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Badge } from "@/components/Badge";
 import { Button } from "@/components/Button";
 import { setDriverAvailability } from "@/app/driver/actions";
 import { TRUCK_TYPE_LABELS, type TruckSummary } from "@/lib/driver/trucks";
+import {
+  describeGeoError,
+  DRIVER_ACTIVE_LOCATION_INTERVAL_MS,
+  DRIVER_IDLE_LOCATION_INTERVAL_MS,
+  isPermissionDenied,
+  useLiveLocation,
+} from "@/lib/location/useLiveLocation";
 import { createClient } from "@/lib/supabase/client";
 import styles from "./TruckPanel.module.css";
-
-const LOCATION_INTERVAL_MS = 30_000;
-
-type GeoFailure =
-  | { kind: "unsupported" }
-  | { kind: "position"; code: number };
 
 function readPosition(): Promise<GeolocationPosition> {
   return new Promise((resolve, reject) => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
-      reject({ kind: "unsupported" } satisfies GeoFailure);
+      reject({ kind: "unsupported" });
       return;
     }
 
     navigator.geolocation.getCurrentPosition(
       resolve,
-      (error) => reject({ kind: "position", code: error.code } satisfies GeoFailure),
-      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 20_000 },
+      (error) => reject({ kind: "position", code: error.code }),
+      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 10_000 },
     );
   });
 }
 
-function getGeoCode(error: unknown): number | undefined {
-  if (typeof error === "object" && error !== null && "code" in error) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "number") return code;
-  }
-  return undefined;
-}
-
-function isPermissionDenied(error: unknown): boolean {
-  return getGeoCode(error) === 1;
-}
-
-function describeGeoError(error: unknown): string {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "kind" in error &&
-    (error as { kind?: unknown }).kind === "unsupported"
-  ) {
-    return "This browser does not support location sharing. Use a browser with geolocation enabled.";
-  }
-
-  switch (getGeoCode(error)) {
-    case 1:
-      return "Location permission is denied. Allow location access for this site in your browser settings, then try again.";
-    case 2:
-      return "We could not read your location. Make sure location services are turned on, then try again.";
-    case 3:
-      return "Getting your location timed out. Please try again.";
-    default:
-      return "We could not read your location. Please try again.";
-  }
-}
-
-async function sendLocation(
-  position: GeolocationPosition,
-  supabase: ReturnType<typeof createClient>,
-) {
-  return supabase.rpc("update_my_location", {
-    p_lat: position.coords.latitude,
-    p_lng: position.coords.longitude,
-  });
-}
-
-export function TruckPanel({ truck }: { truck: TruckSummary }) {
+export function TruckPanel({
+  truck,
+  hasActiveJob,
+}: {
+  truck: TruckSummary;
+  hasActiveJob: boolean;
+}) {
   const [isAvailable, setIsAvailable] = useState(truck.isAvailable);
   const [isBusy, setIsBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const supabaseRef = useRef<ReturnType<typeof createClient> | null>(null);
-  const skipInitialSend = useRef(false);
 
-  function getSupabase() {
-    if (!supabaseRef.current) {
-      supabaseRef.current = createClient();
-    }
-    return supabaseRef.current;
-  }
+  const intervalMs = hasActiveJob
+    ? DRIVER_ACTIVE_LOCATION_INTERVAL_MS
+    : DRIVER_IDLE_LOCATION_INTERVAL_MS;
 
-  useEffect(() => {
-    if (!isAvailable) return;
-
-    let active = true;
-    const supabase = getSupabase();
-    const timer = setInterval(() => {
-      void updateLocation();
-    }, LOCATION_INTERVAL_MS);
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "SIGNED_OUT") {
-        active = false;
-        clearInterval(timer);
-      }
-    });
-
-    async function updateLocation() {
-      if (!active) return;
-
-      try {
-        const position = await readPosition();
-        if (!active) return;
-
-        const { error: rpcError } = await sendLocation(position, supabase);
-        if (!active) return;
-
-        if (rpcError) {
-          setError("We could not update your location. We will try again in 30 seconds.");
-        } else {
-          setError(null);
-        }
-      } catch (caught) {
-        if (!active) return;
-
-        if (isPermissionDenied(caught)) {
-          active = false;
-          clearInterval(timer);
-
-          const result = await setDriverAvailability(false);
-          if (!active) return;
-          setIsAvailable(false);
-          setNotice(null);
-          setError(
-            result.ok
-              ? "Location permission was denied, so you were marked Unavailable. Allow location access in your browser settings, then go available again."
-              : result.error,
-          );
-        } else {
-          setError(describeGeoError(caught));
-        }
-      }
-    }
-
-    if (skipInitialSend.current) {
-      skipInitialSend.current = false;
-    } else {
-      void updateLocation();
-    }
-
-    return () => {
-      active = false;
-      clearInterval(timer);
-      subscription.unsubscribe();
-    };
-  }, [isAvailable]);
+  const { status: locationStatus, message: locationMessage } = useLiveLocation({
+    enabled: isAvailable || hasActiveJob,
+    intervalMs,
+    onPermissionDenied: () => {
+      if (hasActiveJob) return;
+      void (async () => {
+        const result = await setDriverAvailability(false);
+        setIsAvailable(false);
+        setNotice(null);
+        setError(
+          result.ok
+            ? "Location permission was denied, so you were marked Unavailable. Allow location access in your browser settings, then go available again."
+            : result.error,
+        );
+      })();
+    },
+  });
 
   async function handleToggle() {
     if (isBusy) return;
@@ -164,6 +73,10 @@ export function TruckPanel({ truck }: { truck: TruckSummary }) {
 
     try {
       if (isAvailable) {
+        if (hasActiveJob) {
+          setError("You cannot go unavailable while you have an active job.");
+          return;
+        }
         const result = await setDriverAvailability(false);
         if (!result.ok) {
           setError(result.error);
@@ -177,11 +90,19 @@ export function TruckPanel({ truck }: { truck: TruckSummary }) {
       try {
         position = await readPosition();
       } catch (caught) {
-        setError(describeGeoError(caught));
+        setError(
+          isPermissionDenied(caught)
+            ? "Location permission is denied. Allow location access for this site in your browser settings, then try again."
+            : describeGeoError(caught),
+        );
         return;
       }
 
-      const { error: rpcError } = await sendLocation(position, getSupabase());
+      const supabase = createClient();
+      const { error: rpcError } = await supabase.rpc("update_my_location", {
+        p_lat: position.coords.latitude,
+        p_lng: position.coords.longitude,
+      });
       if (rpcError) {
         setError("We could not save your location. Check your connection and try again.");
         return;
@@ -193,7 +114,6 @@ export function TruckPanel({ truck }: { truck: TruckSummary }) {
         return;
       }
 
-      skipInitialSend.current = true;
       setIsAvailable(true);
       setNotice(
         "Location shared. It will update about every 30 seconds while this page is open.",
@@ -202,6 +122,12 @@ export function TruckPanel({ truck }: { truck: TruckSummary }) {
       setIsBusy(false);
     }
   }
+
+  const displayedError = error ?? locationMessage;
+  const displayedNotice =
+    hasActiveJob && (isAvailable || locationStatus === "sharing")
+      ? "Sharing your location about every 10 seconds during this job. Keep this page open."
+      : notice;
 
   return (
     <>
@@ -234,13 +160,19 @@ export function TruckPanel({ truck }: { truck: TruckSummary }) {
             variant={isAvailable ? "secondary" : "primary"}
             loading={isBusy}
             loadingText={isAvailable ? "Going unavailable" : "Going available"}
+            disabled={hasActiveJob && isAvailable}
             onClick={() => void handleToggle()}
           >
             {isAvailable ? "Go unavailable" : "Go available"}
           </Button>
-          {notice ? (
+          {hasActiveJob ? (
+            <p className={styles.availabilityNote}>
+              You cannot go unavailable while you have an active job.
+            </p>
+          ) : null}
+          {displayedNotice ? (
             <p className={styles.notice} role="status">
-              {notice}
+              {displayedNotice}
             </p>
           ) : null}
         </div>
@@ -252,9 +184,9 @@ export function TruckPanel({ truck }: { truck: TruckSummary }) {
         </p>
       )}
 
-      {error ? (
+      {displayedError ? (
         <p className={styles.error} role="alert">
-          {error}
+          {displayedError}
         </p>
       ) : null}
     </>

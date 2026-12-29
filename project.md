@@ -68,7 +68,9 @@ Tables: `profiles`, `trucks`, `rates`, `requests`, `job_offers`, `payments`. All
 - Mobile-first, calm, clear and thumb-friendly. Breakpoints at 768px and 1024px; no horizontal scrolling at 360px.
 - Navy `#0B1F3A`, orange `#FF6B1A`, off-white `#F7F8FA`. Use navy text on orange.
 - Plus Jakarta Sans. Radius: 12px buttons and inputs, 20px cards, 999px badges.
-- Minimum button height 48px. Meet WCAG AA and respect reduced motion.
+- Buttons: all variants 42px high, 14px (0.875rem) text, weight 400, optional icon before and/or after the text.
+- Meet WCAG AA and respect reduced motion.
+- 
 
 ## Phases
 | Phase | Target | Scope |

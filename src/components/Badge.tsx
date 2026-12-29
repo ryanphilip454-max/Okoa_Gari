@@ -5,6 +5,8 @@ import {
   CheckmarkBadge01Icon,
   CheckmarkCircle02Icon,
   Clock01Icon,
+  MapPinIcon,
+  Road01Icon,
   Search01Icon,
   TruckDeliveryIcon,
 } from "@hugeicons/core-free-icons";
@@ -12,8 +14,12 @@ import styles from "./Badge.module.css";
 
 export type BadgeStatus =
   | "searching"
+  | "awaiting-deposit"
   | "accepted"
   | "on-the-way"
+  | "arrived"
+  | "towing"
+  | "delivered"
   | "completed"
   | "cancelled"
   | "awaiting-approval"
@@ -31,6 +37,11 @@ const BADGE_CONFIG: Record<BadgeStatus, BadgeConfig> = {
     icon: Search01Icon,
     className: styles.searching,
   },
+  "awaiting-deposit": {
+    label: "Waiting for deposit",
+    icon: Clock01Icon,
+    className: styles.searching,
+  },
   accepted: {
     label: "Accepted",
     icon: CheckmarkCircle02Icon,
@@ -40,6 +51,21 @@ const BADGE_CONFIG: Record<BadgeStatus, BadgeConfig> = {
     label: "On the way",
     icon: TruckDeliveryIcon,
     className: styles.onTheWay,
+  },
+  arrived: {
+    label: "Arrived",
+    icon: MapPinIcon,
+    className: styles.onTheWay,
+  },
+  towing: {
+    label: "Towing",
+    icon: Road01Icon,
+    className: styles.onTheWay,
+  },
+  delivered: {
+    label: "Delivered",
+    icon: CheckmarkCircle02Icon,
+    className: styles.completed,
   },
   completed: {
     label: "Completed",

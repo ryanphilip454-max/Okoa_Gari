@@ -6,6 +6,11 @@ import { DashboardPlaceholder } from "@/components/auth/DashboardPlaceholder";
 import { DriverDashboard } from "@/components/driver/DriverDashboard";
 import { getProfileForUser } from "@/lib/auth/profile";
 import { getHomePath, getSignInPath } from "@/lib/auth/roles";
+import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  EMPTY_DRIVER_JOB_STATE,
+  loadDriverJobState,
+} from "@/lib/driver/jobs";
 import {
   isTruckType,
   toTruckSummary,
@@ -53,11 +58,17 @@ async function DriverDashboardPage() {
     truck = toTruckSummary(truckRow);
   }
 
+  const initialJobState = truck
+    ? await loadDriverJobState(createAdminClient(), truck.id, userId)
+    : EMPTY_DRIVER_JOB_STATE;
+
   return (
     <DriverDashboard
+      driverId={userId}
       name={profileResult.profile.fullName ?? undefined}
       email={typeof data.claims.email === "string" ? data.claims.email : undefined}
       truck={truck}
+      initialJobState={initialJobState}
     />
   );
 }

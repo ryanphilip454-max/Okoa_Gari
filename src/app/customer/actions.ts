@@ -7,6 +7,7 @@ import { CUSTOMER_CONFIG } from "@/lib/customer/config";
 import { checkTruckEligible } from "@/lib/customer/eligibility";
 import { getRoadRoute, makeQuote } from "@/lib/customer/osrm";
 import {
+  expireStaleDepositWindows,
   expireStaleOffers,
   loadCustomerState,
 } from "@/lib/customer/state";
@@ -94,6 +95,30 @@ async function priceTrip(
   };
 }
 
+async function syncCustomerExpiry(admin: ReturnType<typeof createAdminClient>, customerId: string) {
+  await expireStaleOffers(admin, customerId);
+  await expireStaleDepositWindows(admin, customerId);
+}
+
+/** Loads the customer's already-open request so duplicate creates show it instead of failing. */
+async function loadExistingOpenRequestState(
+  admin: ReturnType<typeof createAdminClient>,
+  customerId: string,
+): Promise<CustomerActionResult<{ state: CustomerState }>> {
+  await syncCustomerExpiry(admin, customerId);
+  const state = await loadCustomerState(admin, customerId);
+
+  if (!state.request) {
+    return {
+      ok: false,
+      error: "We could not load your open request. Please refresh and try again.",
+    };
+  }
+
+  revalidatePath("/customer");
+  return { ok: true, state };
+}
+
 /** Used for client refetch on Realtime events and reconnection. */
 export async function getCustomerState(): Promise<
   CustomerActionResult<{ state: CustomerState }>
@@ -102,7 +127,7 @@ export async function getCustomerState(): Promise<
   if ("error" in auth) return auth;
 
   const admin = createAdminClient();
-  await expireStaleOffers(admin, auth.userId);
+  await syncCustomerExpiry(admin, auth.userId);
   return { ok: true, state: await loadCustomerState(admin, auth.userId) };
 }
 
@@ -169,7 +194,7 @@ export async function createRequestAndOffer(input: {
     .maybeSingle();
 
   if (existingOpen) {
-    return { ok: false, error: "You already have an open request." };
+    return loadExistingOpenRequestState(admin, auth.userId);
   }
 
   // Distance and amounts are always recalculated on the server from the pins.
@@ -211,6 +236,17 @@ export async function createRequestAndOffer(input: {
     .single();
 
   if (insertError || !createdRequest) {
+    // Concurrent creates can both pass the pre-check above; one_open_request_per_customer
+    // then rejects the second insert. Return the winning open request so the UI shows it.
+    const isOpenRequestConflict =
+      insertError?.code === "23505" &&
+      (insertError.message?.includes("one_open_request_per_customer") ||
+        insertError.details?.includes("one_open_request_per_customer"));
+
+    if (isOpenRequestConflict) {
+      return loadExistingOpenRequestState(admin, auth.userId);
+    }
+
     return {
       ok: false,
       error: "We could not create your request. Please try again.",
@@ -251,7 +287,7 @@ export async function chooseAnotherTruck(input: {
   }
 
   const admin = createAdminClient();
-  await expireStaleOffers(admin, auth.userId);
+  await syncCustomerExpiry(admin, auth.userId);
   const state = await loadCustomerState(admin, auth.userId);
 
   if (!state.request) {
@@ -303,19 +339,25 @@ export async function cancelOpenRequest(): Promise<
   if ("error" in auth) return auth;
 
   const admin = createAdminClient();
-  await expireStaleOffers(admin, auth.userId);
+  await syncCustomerExpiry(admin, auth.userId);
   const state = await loadCustomerState(admin, auth.userId);
 
   if (!state.request) {
     return { ok: false, error: "There is no open request to cancel." };
   }
-  if (state.request.status !== "searching") {
-    return { ok: false, error: "You can only cancel while searching for a truck." };
+  if (
+    state.request.status !== "searching" &&
+    state.request.status !== "awaiting_deposit"
+  ) {
+    return {
+      ok: false,
+      error: "You can only cancel while searching for a truck or waiting for the deposit.",
+    };
   }
 
   const { error: requestError } = await admin
     .from("requests")
-    .update({ status: "cancelled" })
+    .update({ status: "cancelled", truck_id: null, deposit_due_at: null })
     .eq("id", state.request.id)
     .eq("customer_id", auth.userId);
 
@@ -323,12 +365,12 @@ export async function cancelOpenRequest(): Promise<
     return { ok: false, error: "We could not cancel your request. Please try again." };
   }
 
-  // Expire any pending offer when the request is cancelled.
+  // Expire any pending or accepted offer when the request is cancelled.
   await admin
     .from("job_offers")
     .update({ status: "expired" })
     .eq("request_id", state.request.id)
-    .eq("status", "pending");
+    .in("status", ["pending", "accepted"]);
 
   revalidatePath("/customer");
   return { ok: true, state: await loadCustomerState(admin, auth.userId) };
@@ -341,6 +383,6 @@ export async function expireStaleOffer(): Promise<
   if ("error" in auth) return auth;
 
   const admin = createAdminClient();
-  await expireStaleOffers(admin, auth.userId);
+  await syncCustomerExpiry(admin, auth.userId);
   return { ok: true, state: await loadCustomerState(admin, auth.userId) };
 }

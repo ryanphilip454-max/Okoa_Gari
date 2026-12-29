@@ -25,6 +25,8 @@ export type TripMapProps = {
   onMapClick: (point: LatLng) => void;
   onMarkerDrag: (field: MapField, point: LatLng) => void;
   readOnly?: boolean;
+  truckLocation?: LatLng | null;
+  customerLocation?: LatLng | null;
 };
 
 const pickupIcon = L.divIcon({
@@ -37,6 +39,20 @@ const pickupIcon = L.divIcon({
 const dropoffIcon = L.divIcon({
   className: styles.markerWrapper,
   html: `<span class="${styles.marker} ${styles.dropoffMarker}">D</span>`,
+  iconSize: [30, 38],
+  iconAnchor: [15, 38],
+});
+
+const truckIcon = L.divIcon({
+  className: styles.markerWrapper,
+  html: `<span class="${styles.marker} ${styles.truckMarker}">T</span>`,
+  iconSize: [30, 38],
+  iconAnchor: [15, 38],
+});
+
+const customerIcon = L.divIcon({
+  className: styles.markerWrapper,
+  html: `<span class="${styles.marker} ${styles.customerMarker}">C</span>`,
   iconSize: [30, 38],
   iconAnchor: [15, 38],
 });
@@ -99,6 +115,8 @@ export default function TripMap({
   onMapClick,
   onMarkerDrag,
   readOnly = false,
+  truckLocation = null,
+  customerLocation = null,
 }: TripMapProps) {
   return (
     <div className={styles.wrapper}>
@@ -155,6 +173,20 @@ export default function TripMap({
                     },
                   }
             }
+          />
+        ) : null}
+        {truckLocation ? (
+          <Marker
+            position={[truckLocation.lat, truckLocation.lng]}
+            icon={truckIcon}
+            title="Tow truck location"
+          />
+        ) : null}
+        {customerLocation ? (
+          <Marker
+            position={[customerLocation.lat, customerLocation.lng]}
+            icon={customerIcon}
+            title="Customer location"
           />
         ) : null}
       </MapContainer>

@@ -12,6 +12,9 @@ export const CUSTOMER_CONFIG = {
   MAX_TRIP_KM: 100,
   RECENT_LOCATION_MINUTES: 10,
   OFFER_TTL_MS: 2 * 60 * 1000,
+  DEPOSIT_WINDOW_MS: 5 * 60 * 1000,
+  DEPOSIT_EXPIRED_REASON:
+    "The 5-minute deposit window expired, so the truck was released.",
   DEPOSIT_RATE: 0.3,
   NOMINATIM_MIN_INTERVAL_MS: 1100,
   NOMINATIM_TIMEOUT_MS: 8000,

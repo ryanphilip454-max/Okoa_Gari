@@ -55,7 +55,19 @@ export type RequestSummary = {
   distanceKm: number;
   totalAmount: number;
   depositAmount: number;
+  depositDueAt: string | null;
   createdAt: string;
+  updatedAt: string;
+};
+
+export type AssignedTruck = {
+  truckId: string;
+  plate: string;
+  driverName: string;
+  driverPhone: string;
+  lat: number | null;
+  lng: number | null;
+  locationAt: string | null;
 };
 
 export type CustomerState = {
@@ -63,6 +75,7 @@ export type CustomerState = {
   offers: OfferSummary[];
   activeOffer: OfferSummary | null;
   latestInactiveOffer: OfferSummary | null;
+  assignedTruck: AssignedTruck | null;
 };
 
 export type PlaceSearchResult = {

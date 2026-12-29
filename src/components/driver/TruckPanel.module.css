@@ -55,6 +55,12 @@
   color: var(--color-navy);
 }
 
+.availabilityNote {
+  color: var(--color-warning-text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+
 .notice,
 .error {
   font-size: var(--text-sm);

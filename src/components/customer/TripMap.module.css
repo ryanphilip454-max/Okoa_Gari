@@ -45,6 +45,17 @@
   color: var(--color-text-inverse);
 }
 
+.truckMarker {
+  background-color: var(--color-orange);
+  border: 2px solid var(--color-navy);
+}
+
+.customerMarker {
+  background-color: var(--color-info-soft);
+  border: 2px solid var(--color-info-text);
+  color: var(--color-info-text);
+}
+
 .caption {
   color: var(--color-text-muted);
   font-size: var(--text-xs);

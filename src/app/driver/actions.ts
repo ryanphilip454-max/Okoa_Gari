@@ -1,7 +1,15 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { CUSTOMER_CONFIG } from "@/lib/customer/config";
+import { cleanText } from "@/lib/customer/validation";
 import { validateKenyanPlate } from "@/lib/driver/plate";
+import {
+  EMPTY_DRIVER_JOB_STATE,
+  expireDriverStaleState,
+  loadDriverJobState,
+  type DriverJobState,
+} from "@/lib/driver/jobs";
 import {
   isTruckType,
   toTruckSummary,
@@ -19,6 +27,10 @@ export type RegisterTruckResult =
 export type AvailabilityResult =
   | { ok: true; isAvailable: boolean }
   | { ok: false; error: string };
+
+export type DriverActionResult =
+  | ({ ok: true; state: DriverJobState } & { message?: string })
+  | { ok: false; error: string; state?: DriverJobState };
 
 type AuthError = { error: string };
 
@@ -44,10 +56,23 @@ async function getAuthenticatedDriver(): Promise<
   }
 
   if (profile?.role !== "driver") {
-    return { error: "Only driver accounts can register a truck." };
+    return { error: "Only driver accounts can perform driver actions." };
   }
 
   return { userId: data.user.id };
+}
+
+async function getDriverTruck(
+  admin: ReturnType<typeof createAdminClient>,
+  driverId: string,
+) {
+  const { data, error } = await admin
+    .from("trucks")
+    .select("id, is_approved, is_available")
+    .eq("driver_id", driverId)
+    .maybeSingle();
+
+  return { truck: data ?? null, error };
 }
 
 function getRegisterErrorMessage(message: string, code?: string): string {
@@ -177,11 +202,7 @@ export async function setDriverAvailability(
   if ("error" in auth) return { ok: false, error: auth.error };
 
   const admin = createAdminClient();
-  const { data: truck, error: truckError } = await admin
-    .from("trucks")
-    .select("id, is_approved")
-    .eq("driver_id", auth.userId)
-    .maybeSingle();
+  const { truck, error: truckError } = await getDriverTruck(admin, auth.userId);
 
   if (truckError) {
     return { ok: false, error: "We could not load your truck. Please try again." };
@@ -199,6 +220,23 @@ export async function setDriverAvailability(
     };
   }
 
+  if (!isAvailable) {
+    const { data: activeJob } = await admin
+      .from("requests")
+      .select("id")
+      .eq("truck_id", truck.id)
+      .in("status", [...CUSTOMER_CONFIG.ACTIVE_JOB_STATUSES])
+      .limit(1)
+      .maybeSingle();
+
+    if (activeJob) {
+      return {
+        ok: false,
+        error: "You cannot go unavailable while you have an active job.",
+      };
+    }
+  }
+
   const { error } = await admin
     .from("trucks")
     .update({ is_available: isAvailable })
@@ -213,4 +251,336 @@ export async function setDriverAvailability(
 
   revalidatePath("/driver");
   return { ok: true, isAvailable };
+}
+
+async function getOfferLoadFailure(
+  admin: ReturnType<typeof createAdminClient>,
+  offerId: string,
+  truckId: string,
+): Promise<string> {
+  const { data: offer } = await admin
+    .from("job_offers")
+    .select("id, status, expires_at, truck_id, request_id")
+    .eq("id", offerId)
+    .maybeSingle();
+
+  if (!offer || offer.truck_id !== truckId) {
+    return "That offer does not belong to your truck.";
+  }
+  if (offer.status === "accepted") {
+    return "You already responded to this offer.";
+  }
+  if (offer.status === "rejected" || offer.status === "expired") {
+    return "That offer is no longer pending.";
+  }
+  if (Date.parse(offer.expires_at) <= Date.now()) {
+    return "That offer has expired. Wait for a new request.";
+  }
+
+  const { data: request } = await admin
+    .from("requests")
+    .select("status")
+    .eq("id", offer.request_id)
+    .maybeSingle();
+
+  if (!request || request.status !== "searching") {
+    return "That request is no longer searching for a truck.";
+  }
+
+  return "That offer is no longer pending. Refresh and try again.";
+}
+
+/** Used for client refetch on Realtime events, reconnection and tab visibility. */
+export async function getDriverState(): Promise<DriverActionResult> {
+  const auth = await getAuthenticatedDriver();
+  if ("error" in auth) return { ok: false, error: auth.error };
+
+  const admin = createAdminClient();
+  const { truck, error } = await getDriverTruck(admin, auth.userId);
+  if (error) return { ok: false, error: "We could not load your truck." };
+  if (!truck) return { ok: true, state: EMPTY_DRIVER_JOB_STATE };
+
+  return {
+    ok: true,
+    state: await loadDriverJobState(admin, truck.id, auth.userId),
+  };
+}
+
+export async function acceptOffer(offerId: unknown): Promise<DriverActionResult> {
+  if (typeof offerId !== "string" || !offerId.trim()) {
+    return { ok: false, error: "That offer is not available." };
+  }
+
+  const auth = await getAuthenticatedDriver();
+  if ("error" in auth) return { ok: false, error: auth.error };
+
+  const admin = createAdminClient();
+  const { truck, error: truckError } = await getDriverTruck(admin, auth.userId);
+  if (truckError) {
+    return { ok: false, error: "We could not load your truck. Please try again." };
+  }
+  if (!truck) {
+    return { ok: false, error: "Register your truck before accepting jobs." };
+  }
+  if (!truck.is_approved) {
+    return {
+      ok: false,
+      error: "Your truck is awaiting approval and cannot accept jobs yet.",
+    };
+  }
+
+  await expireDriverStaleState(admin, truck.id);
+  const nowIso = new Date().toISOString();
+
+  // First step: the offer must still be pending and unexpired for this truck.
+  const { data: offer, error: offerError } = await admin
+    .from("job_offers")
+    .update({ status: "accepted" })
+    .eq("id", offerId)
+    .eq("truck_id", truck.id)
+    .eq("status", "pending")
+    .gt("expires_at", nowIso)
+    .select("id, request_id")
+    .maybeSingle();
+
+  if (offerError || !offer) {
+    return {
+      ok: false,
+      error: await getOfferLoadFailure(admin, offerId, truck.id),
+      state: await loadDriverJobState(admin, truck.id, auth.userId),
+    };
+  }
+
+  // Second step: the request must still be searching.
+  const depositDueAt = new Date(
+    Date.now() + CUSTOMER_CONFIG.DEPOSIT_WINDOW_MS,
+  ).toISOString();
+  const { data: updatedRequest, error: requestError } = await admin
+    .from("requests")
+    .update({
+      status: "awaiting_deposit",
+      truck_id: truck.id,
+      deposit_due_at: depositDueAt,
+    })
+    .eq("id", offer.request_id)
+    .eq("status", "searching")
+    .select("id")
+    .maybeSingle();
+
+  if (requestError || !updatedRequest) {
+    // Check whether the request was already claimed by this same truck
+    // (a repeated/delayed tap) before rolling the offer back.
+    const { data: currentRequest } = await admin
+      .from("requests")
+      .select("status, truck_id")
+      .eq("id", offer.request_id)
+      .maybeSingle();
+
+    if (
+      currentRequest?.status === "awaiting_deposit" &&
+      currentRequest.truck_id === truck.id
+    ) {
+      return {
+        ok: true,
+        state: await loadDriverJobState(admin, truck.id, auth.userId),
+      };
+    }
+
+    // Undo the first step so the customer is not left with an accepted offer
+    // on a request that is no longer searching.
+    const { error: rollbackError } = await admin
+      .from("job_offers")
+      .update({ status: "pending" })
+      .eq("id", offer.id)
+      .eq("status", "accepted");
+
+    revalidatePath("/driver");
+    return {
+      ok: false,
+      error: rollbackError
+        ? "We could not accept this request, and the offer could not be reset. Refresh to see the latest status."
+        : "This request is no longer searching for a truck, or your truck is already on another job. The offer was reset.",
+      state: await loadDriverJobState(admin, truck.id, auth.userId),
+    };
+  }
+
+  revalidatePath("/driver");
+  revalidatePath("/customer");
+  return {
+    ok: true,
+    state: await loadDriverJobState(admin, truck.id, auth.userId),
+  };
+}
+
+export async function rejectOffer(
+  offerId: unknown,
+  reasonInput: unknown,
+): Promise<DriverActionResult> {
+  if (typeof offerId !== "string" || !offerId.trim()) {
+    return { ok: false, error: "That offer is not available." };
+  }
+
+  const reason = cleanText(reasonInput, 500);
+  if (reason.length < 3) {
+    return { ok: false, error: "Give a short reason for rejecting this request." };
+  }
+
+  const auth = await getAuthenticatedDriver();
+  if ("error" in auth) return { ok: false, error: auth.error };
+
+  const admin = createAdminClient();
+  const { truck, error: truckError } = await getDriverTruck(admin, auth.userId);
+  if (truckError) {
+    return { ok: false, error: "We could not load your truck. Please try again." };
+  }
+  if (!truck) {
+    return { ok: false, error: "Register your truck before responding to jobs." };
+  }
+
+  await expireDriverStaleState(admin, truck.id);
+
+  const { data: rejected, error: rejectError } = await admin
+    .from("job_offers")
+    .update({ status: "rejected", reason })
+    .eq("id", offerId)
+    .eq("truck_id", truck.id)
+    .eq("status", "pending")
+    .gt("expires_at", new Date().toISOString())
+    .select("id")
+    .maybeSingle();
+
+  if (rejectError || !rejected) {
+    return {
+      ok: false,
+      error: await getOfferLoadFailure(admin, offerId, truck.id),
+      state: await loadDriverJobState(admin, truck.id, auth.userId),
+    };
+  }
+
+  revalidatePath("/driver");
+  revalidatePath("/customer");
+  return {
+    ok: true,
+    state: await loadDriverJobState(admin, truck.id, auth.userId),
+  };
+}
+
+const NEXT_JOB_STATUS = {
+  accepted: "on_the_way",
+  on_the_way: "arrived",
+  arrived: "towing",
+  towing: "delivered",
+} as const;
+
+const JOB_STATUS_ORDER = [
+  "awaiting_deposit",
+  "accepted",
+  "on_the_way",
+  "arrived",
+  "towing",
+  "delivered",
+] as const;
+
+export async function advanceJobStatus(
+  targetStatus: unknown,
+): Promise<DriverActionResult> {
+  if (
+    targetStatus !== "on_the_way" &&
+    targetStatus !== "arrived" &&
+    targetStatus !== "towing" &&
+    targetStatus !== "delivered"
+  ) {
+    return { ok: false, error: "Invalid job status." };
+  }
+
+  const auth = await getAuthenticatedDriver();
+  if ("error" in auth) return { ok: false, error: auth.error };
+
+  const admin = createAdminClient();
+  const { truck, error: truckError } = await getDriverTruck(admin, auth.userId);
+  if (truckError) {
+    return { ok: false, error: "We could not load your truck. Please try again." };
+  }
+  if (!truck) {
+    return { ok: false, error: "Register your truck before updating a job." };
+  }
+
+  await expireDriverStaleState(admin, truck.id);
+
+  const { data: job } = await admin
+    .from("requests")
+    .select("id, status")
+    .eq("truck_id", truck.id)
+    .in("status", ["awaiting_deposit", ...JOB_STATUS_ORDER])
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!job) {
+    return {
+      ok: false,
+      error: "There is no active job to update.",
+      state: await loadDriverJobState(admin, truck.id, auth.userId),
+    };
+  }
+
+  const currentStatus = job.status as (typeof JOB_STATUS_ORDER)[number];
+  const expectedNext =
+    currentStatus in NEXT_JOB_STATUS
+      ? NEXT_JOB_STATUS[currentStatus as keyof typeof NEXT_JOB_STATUS]
+      : null;
+
+  // A repeated tap or stale client request is harmless once the step is done.
+  const currentIndex = JOB_STATUS_ORDER.indexOf(currentStatus);
+  const targetIndex = JOB_STATUS_ORDER.indexOf(targetStatus);
+  if (currentIndex >= targetIndex) {
+    return {
+      ok: true,
+      state: await loadDriverJobState(admin, truck.id, auth.userId),
+    };
+  }
+
+  if (expectedNext !== targetStatus) {
+    return {
+      ok: false,
+      error:
+        currentStatus === "awaiting_deposit"
+          ? "Wait for the deposit to be paid before starting the trip."
+          : "Complete the current step before moving to the next one.",
+      state: await loadDriverJobState(admin, truck.id, auth.userId),
+    };
+  }
+
+  const { data: updated, error: updateError } = await admin
+    .from("requests")
+    .update({ status: targetStatus })
+    .eq("id", job.id)
+    .eq("truck_id", truck.id)
+    .eq("status", currentStatus)
+    .select("id")
+    .maybeSingle();
+
+  if (updateError || !updated) {
+    const state = await loadDriverJobState(admin, truck.id, auth.userId);
+    const latestIndex = state.job
+      ? JOB_STATUS_ORDER.indexOf(
+          state.job.status as (typeof JOB_STATUS_ORDER)[number],
+        )
+      : -1;
+    if (latestIndex >= targetIndex) {
+      return { ok: true, state };
+    }
+    return {
+      ok: false,
+      error: "This job changed. Refresh and try again.",
+      state,
+    };
+  }
+
+  revalidatePath("/driver");
+  revalidatePath("/customer");
+  return {
+    ok: true,
+    state: await loadDriverJobState(admin, truck.id, auth.userId),
+  };
 }
