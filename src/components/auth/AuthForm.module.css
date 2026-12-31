@@ -21,6 +21,17 @@
   line-height: var(--leading-snug);
 }
 
+.notice {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface-muted);
+  color: var(--color-navy);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--leading-snug);
+}
+
 .success {
   display: flex;
   flex-direction: column;

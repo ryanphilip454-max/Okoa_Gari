@@ -87,7 +87,7 @@ export function SiteNav() {
         </nav>
 
         <div className={styles.actions}>
-          <Link href="/customer/sign-in" className={styles.signIn}>
+          <Link href="/select-role" className={styles.signIn}>
             Sign in
           </Link>
           <RequestTowLink className={styles.navCta} />
@@ -127,7 +127,7 @@ export function SiteNav() {
         <div className={styles.menuActions}>
           <RequestTowLink className={styles.menuCta} />
           <a
-            href="/customer/sign-in"
+            href="/select-role"
             className={styles.menuAccountLink}
             onClick={() => setOpen(false)}
           >

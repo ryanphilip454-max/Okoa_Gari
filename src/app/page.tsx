@@ -385,7 +385,7 @@ export default function Home() {
               </h2>
               <ul role="list" className={styles.footerList}>
                 <li>
-                  <Link href="/customer/sign-in">Customer sign in</Link>
+                  <Link href="/select-role">Sign in</Link>
                 </li>
                 <li>
                   <Link href="/driver/sign-in">Driver sign in</Link>

@@ -102,10 +102,12 @@ export function SignUpForm({ role }: { role: UserRole }) {
 
     try {
       const supabase = createClient();
+      const emailRedirectTo = `${window.location.origin}${getSignInPath(role)}?confirmed=1`;
       const { data, error } = await supabase.auth.signUp({
         email,
         password: values.password,
         options: {
+          emailRedirectTo,
           data: {
             role,
             full_name: values.fullName.trim(),
@@ -139,12 +141,14 @@ export function SignUpForm({ role }: { role: UserRole }) {
   }
 
   if (submittedEmail) {
+    const accountType = role === "customer" ? "customer" : "driver";
     return (
       <div className={styles.success} role="status">
         <h2>Check your email</h2>
         <p>
           We sent a confirmation link to <strong>{submittedEmail}</strong>.
-          Confirm your email address, then sign in to continue.
+          Confirm your email address to activate your {accountType} account,
+          then sign in to continue.
         </p>
         <Link href={getSignInPath(role)}>Go to sign in</Link>
       </div>

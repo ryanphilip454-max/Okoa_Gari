@@ -42,7 +42,17 @@ function validate(values: Record<FieldName, string>): FieldErrors {
   return errors;
 }
 
-export function SignInForm({ role }: { role: UserRole }) {
+type SignInFormProps = {
+  role: UserRole;
+  confirmed?: boolean;
+  confirmationError?: string | null;
+};
+
+export function SignInForm({
+  role,
+  confirmed = false,
+  confirmationError = null,
+}: SignInFormProps) {
   const router = useRouter();
   const [values, setValues] = useState(initialValues);
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -135,6 +145,16 @@ export function SignInForm({ role }: { role: UserRole }) {
 
   return (
     <form className={styles.form} onSubmit={handleSubmit} noValidate>
+      {confirmationError ? (
+        <p className={styles.error} role="alert">
+          {confirmationError}
+        </p>
+      ) : confirmed ? (
+        <p className={styles.notice} role="status">
+          Email confirmed. Sign in to continue.
+        </p>
+      ) : null}
+
       <div className={styles.fields}>
         <Input
           label="Email"
