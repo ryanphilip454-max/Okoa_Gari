@@ -5,6 +5,11 @@ import { CUSTOMER_CONFIG } from "@/lib/customer/config";
 import { cleanText } from "@/lib/customer/validation";
 import { validateKenyanPlate } from "@/lib/driver/plate";
 import {
+  DRIVER_JOB_HISTORY_PAGE_SIZE,
+  listDriverJobHistoryPage,
+  type DriverJobHistoryItem,
+} from "@/lib/driver/job-history";
+import {
   EMPTY_DRIVER_JOB_STATE,
   expireDriverStaleState,
   loadDriverJobState,
@@ -583,4 +588,34 @@ export async function advanceJobStatus(
     ok: true,
     state: await loadDriverJobState(admin, truck.id, auth.userId),
   };
+}
+
+export type DriverJobHistoryPageResult =
+  | { ok: true; jobs: DriverJobHistoryItem[]; hasMore: boolean }
+  | { ok: false; error: string };
+
+/**
+ * Server-side paginated loader for the dashboard Job history "Load more" button.
+ * Re-checks session and driver role on every call and scopes strictly to the
+ * signed-in driver's own truck.
+ */
+export async function loadDriverJobHistoryPage(input: {
+  offset: unknown;
+}): Promise<DriverJobHistoryPageResult> {
+  const auth = await getAuthenticatedDriver();
+  if ("error" in auth) return { ok: false, error: auth.error };
+
+  const rawOffset = typeof input?.offset === "number" ? input.offset : NaN;
+  const offset =
+    Number.isInteger(rawOffset) && rawOffset >= 0
+      ? Math.min(rawOffset, 100_000)
+      : 0;
+
+  const admin = createAdminClient();
+  const page = await listDriverJobHistoryPage(admin, auth.userId, {
+    offset,
+    limit: DRIVER_JOB_HISTORY_PAGE_SIZE,
+  });
+
+  return { ok: true, jobs: page.jobs, hasMore: page.hasMore };
 }

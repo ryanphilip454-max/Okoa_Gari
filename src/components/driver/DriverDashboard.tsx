@@ -7,8 +7,10 @@ import { Button } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { PageContainer } from "@/components/PageContainer";
 import { CUSTOMER_CONFIG } from "@/lib/customer/config";
+import type { DriverJobHistoryItem } from "@/lib/driver/job-history";
 import type { DriverJobState } from "@/lib/driver/jobs";
 import type { TruckSummary } from "@/lib/driver/trucks";
+import { DriverJobHistory } from "./DriverJobHistory";
 import { DriverJobPanel } from "./DriverJobPanel";
 import { TruckPanel } from "./TruckPanel";
 import { TruckRegistrationForm } from "./TruckRegistrationForm";
@@ -20,6 +22,8 @@ type DriverDashboardProps = {
   email?: string;
   truck: TruckSummary | null;
   initialJobState: DriverJobState;
+  initialJobHistory: DriverJobHistoryItem[];
+  initialJobHistoryHasMore: boolean;
 };
 
 export function DriverDashboard({
@@ -28,6 +32,8 @@ export function DriverDashboard({
   email,
   truck,
   initialJobState,
+  initialJobHistory,
+  initialJobHistoryHasMore,
 }: DriverDashboardProps) {
   const [jobState, setJobState] = useState<DriverJobState>(initialJobState);
   const accountLabel = name && email ? `${name} (${email})` : (email ?? name);
@@ -88,6 +94,13 @@ export function DriverDashboard({
               <TruckRegistrationForm />
             </Card>
           )}
+
+          <Card className={styles.card}>
+            <DriverJobHistory
+              initialJobs={initialJobHistory}
+              initialHasMore={initialJobHistoryHasMore}
+            />
+          </Card>
 
           {accountLabel ? (
             <p className={styles.account}>

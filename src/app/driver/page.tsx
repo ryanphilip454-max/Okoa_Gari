@@ -10,6 +10,11 @@ import { getHomePath, getSignInPath } from "@/lib/auth/roles";
 import { sweepStalePendingPayments } from "@/lib/payments/service";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
+  DRIVER_JOB_HISTORY_PAGE_SIZE,
+  listDriverJobHistoryPage,
+  type DriverJobHistoryItem,
+} from "@/lib/driver/job-history";
+import {
   EMPTY_DRIVER_JOB_STATE,
   loadDriverJobState,
 } from "@/lib/driver/jobs";
@@ -61,10 +66,18 @@ async function DriverDashboardPage() {
   }
 
   let initialJobState = EMPTY_DRIVER_JOB_STATE;
+  let initialJobHistory: DriverJobHistoryItem[] = [];
+  let initialJobHistoryHasMore = false;
   if (truck) {
     const admin = createAdminClient();
     await sweepStalePendingPayments(admin, { truckId: truck.id });
     initialJobState = await loadDriverJobState(admin, truck.id, userId);
+    const historyPage = await listDriverJobHistoryPage(admin, userId, {
+      offset: 0,
+      limit: DRIVER_JOB_HISTORY_PAGE_SIZE,
+    });
+    initialJobHistory = historyPage.jobs;
+    initialJobHistoryHasMore = historyPage.hasMore;
   }
 
   return (
@@ -77,6 +90,8 @@ async function DriverDashboardPage() {
         }
         truck={truck}
         initialJobState={initialJobState}
+        initialJobHistory={initialJobHistory}
+        initialJobHistoryHasMore={initialJobHistoryHasMore}
       />
     </RoleNav>
   );
