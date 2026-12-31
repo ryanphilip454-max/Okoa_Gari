@@ -188,6 +188,92 @@
   font-size: var(--text-xs);
 }
 
+.refundBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-control);
+  background-color: var(--color-danger-soft);
+  color: var(--color-danger-text);
+  min-width: 0;
+}
+
+.refundBox h3 {
+  font-size: var(--text-base);
+  overflow-wrap: anywhere;
+}
+
+.refundBox p {
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+
+.linkStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.receiptActionRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.receiptActionRow > * {
+  min-width: 0;
+}
+
+.primaryLink,
+.secondaryLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: 42px;
+  max-width: 100%;
+  padding: 0 var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.25;
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.primaryLink {
+  background-color: var(--color-orange);
+  color: var(--color-navy);
+}
+
+.primaryLink:hover {
+  background-color: var(--color-orange-hover);
+}
+
+.secondaryLink {
+  border-color: var(--color-navy);
+  background-color: var(--color-surface);
+  color: var(--color-navy);
+}
+
+.secondaryLink:hover {
+  background-color: var(--color-surface-muted);
+}
+
+.referenceText {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .pinReadout {
   display: flex;
   flex-direction: column;
@@ -450,5 +536,13 @@
 
   .searchForm > :first-child {
     flex: 1 1 auto;
+  }
+
+  .receiptActionRow {
+    flex-direction: row;
+  }
+
+  .receiptActionRow > * {
+    flex: 1 1 0;
   }
 }

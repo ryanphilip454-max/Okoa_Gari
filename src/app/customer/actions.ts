@@ -1,15 +1,19 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { CUSTOMER_CONFIG } from "@/lib/customer/config";
 import { checkTruckEligible } from "@/lib/customer/eligibility";
 import { getRoadRoute, makeQuote } from "@/lib/customer/osrm";
 import {
+  DISMISSED_COMPLETED_COOKIE,
+  MAX_DISMISSED_COMPLETED_IDS,
   expireStaleDepositWindows,
   expireStaleOffers,
   loadCustomerState,
+  parseDismissedCompletedIds,
 } from "@/lib/customer/state";
 import type { CustomerState, PlacePin, Quote } from "@/lib/customer/types";
 import {
@@ -19,6 +23,10 @@ import {
   isValidPin,
 } from "@/lib/customer/validation";
 import { isTruckType, type TruckType } from "@/lib/driver/trucks";
+import {
+  confirmPaymentByReference,
+  sweepStalePendingPayments,
+} from "@/lib/payments/service";
 
 export type CustomerActionResult<T = undefined> =
   | ({ ok: true } & T)
@@ -97,6 +105,7 @@ async function priceTrip(
 
 async function syncCustomerExpiry(admin: ReturnType<typeof createAdminClient>, customerId: string) {
   await expireStaleOffers(admin, customerId);
+  await sweepStalePendingPayments(admin, { customerId });
   await expireStaleDepositWindows(admin, customerId);
 }
 
@@ -126,8 +135,9 @@ export async function getCustomerState(): Promise<
   const auth = await getAuthenticatedCustomer();
   if ("error" in auth) return auth;
 
+  // Keep Realtime refetches read-only and light: expiry sweeps already run on
+  // page load, countdown expiry (expireStaleOffer), cancel/pay actions and cron.
   const admin = createAdminClient();
-  await syncCustomerExpiry(admin, auth.userId);
   return { ok: true, state: await loadCustomerState(admin, auth.userId) };
 }
 
@@ -355,14 +365,59 @@ export async function cancelOpenRequest(): Promise<
     };
   }
 
-  const { error: requestError } = await admin
+  // Verify any pending payment for this request with Paystack first so an STK push
+  // that already failed does not lock the customer out of cancelling.
+  const { data: pendingRows } = await admin
+    .from("payments")
+    .select("reference")
+    .eq("request_id", state.request.id)
+    .eq("status", "pending")
+    .limit(5);
+
+  try {
+    for (const row of pendingRows ?? []) {
+      await confirmPaymentByReference(admin, row.reference);
+    }
+  } catch {
+    // Fall through to the non-failed payment check below, which still blocks cancel.
+  }
+
+  const { data: livePayments } = await admin
+    .from("payments")
+    .select("status")
+    .eq("request_id", state.request.id)
+    .neq("status", "failed")
+    .limit(5);
+
+  if (livePayments?.length) {
+    const paid = livePayments.some((row) => row.status === "success");
+    return {
+      ok: false,
+      error: paid
+        ? "A payment for this request has already gone through, so it cannot be cancelled here."
+        : "A payment is in progress for this request, so it cannot be cancelled right now. Please wait for it to finish or fail.",
+    };
+  }
+
+  const { data: cancelledRequest, error: requestError } = await admin
     .from("requests")
     .update({ status: "cancelled", truck_id: null, deposit_due_at: null })
     .eq("id", state.request.id)
-    .eq("customer_id", auth.userId);
+    .eq("customer_id", auth.userId)
+    .in("status", ["searching", "awaiting_deposit"])
+    .select("id")
+    .maybeSingle();
 
   if (requestError) {
     return { ok: false, error: "We could not cancel your request. Please try again." };
+  }
+
+  if (!cancelledRequest) {
+    revalidatePath("/customer");
+    return {
+      ok: false,
+      error: "This request has already moved on and can no longer be cancelled.",
+    };
   }
 
   // Expire any pending or accepted offer when the request is cancelled.
@@ -374,6 +429,62 @@ export async function cancelOpenRequest(): Promise<
 
   revalidatePath("/customer");
   return { ok: true, state: await loadCustomerState(admin, auth.userId) };
+}
+
+/**
+ * Dismisses a customer's completed job from /customer so "Request another tow"
+ * resets to the first step and the completed job does not reappear on reload.
+ * Stored in an HTTP-only cookie (no schema change); scoped to this customer's
+ * own completed request IDs and re-checked in loadCustomerState on every read.
+ */
+export async function dismissCompletedRequest(input: {
+  requestId: unknown;
+}): Promise<CustomerActionResult<{ state: CustomerState }>> {
+  const auth = await getAuthenticatedCustomer();
+  if ("error" in auth) return auth;
+
+  const requestId =
+    typeof input?.requestId === "string" ? input.requestId.trim() : "";
+  if (!requestId) {
+    return { ok: false, error: "Invalid completed request." };
+  }
+
+  const admin = createAdminClient();
+  const { data: row, error: rowError } = await admin
+    .from("requests")
+    .select("id, status")
+    .eq("id", requestId)
+    .eq("customer_id", auth.userId)
+    .maybeSingle();
+
+  if (rowError || !row || row.status !== "completed") {
+    return {
+      ok: false,
+      error: "We could not find that completed tow. Refresh and try again.",
+    };
+  }
+
+  const cookieStore = await cookies();
+  const existingIds = parseDismissedCompletedIds(
+    cookieStore.get(DISMISSED_COMPLETED_COOKIE)?.value,
+  );
+  const nextIds = [...new Set([...existingIds, row.id])].slice(
+    -MAX_DISMISSED_COMPLETED_IDS,
+  );
+
+  cookieStore.set(DISMISSED_COMPLETED_COOKIE, nextIds.join(","), {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    // Outlives the 2-hour recent-completed window used by loadCustomerState.
+    maxAge: 24 * 60 * 60,
+  });
+
+  revalidatePath("/customer");
+  return {
+    ok: true,
+    state: await loadCustomerState(admin, auth.userId, [row.id]),
+  };
 }
 
 export async function expireStaleOffer(): Promise<

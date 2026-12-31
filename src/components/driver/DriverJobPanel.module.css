@@ -144,6 +144,27 @@
   color: var(--color-info-text);
 }
 
+.inlineLink {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.paymentsLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 42px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--color-navy);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface);
+  color: var(--color-navy);
+  font-size: 0.875rem;
+  font-weight: 400;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
 .error {
   background-color: var(--color-danger-soft);
   color: var(--color-danger-text);

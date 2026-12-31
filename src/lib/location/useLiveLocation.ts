@@ -210,8 +210,13 @@ export function useLiveLocation({
     };
   }, [enabled, intervalMs]);
 
+  // Use window (not navigator) for the environment check: Node 24 defines a
+  // global navigator object without geolocation, which would make SSR render
+  // the unsupported message that browsers do not render during hydration.
   const unsupported =
-    typeof navigator !== "undefined" && !navigator.geolocation;
+    typeof window !== "undefined" &&
+    typeof navigator !== "undefined" &&
+    !navigator.geolocation;
 
   return {
     status: (enabled ? status : "idle") as LiveLocationStatus,

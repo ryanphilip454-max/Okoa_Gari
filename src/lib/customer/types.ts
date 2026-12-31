@@ -1,4 +1,5 @@
 import type { TruckType } from "@/lib/driver/trucks";
+import type { PaymentSummary } from "@/lib/payments/types";
 
 export type LatLng = { lat: number; lng: number };
 
@@ -76,6 +77,11 @@ export type CustomerState = {
   activeOffer: OfferSummary | null;
   latestInactiveOffer: OfferSummary | null;
   assignedTruck: AssignedTruck | null;
+  /** Newest-first payments for `request` (all kinds and attempts). */
+  payments: PaymentSummary[];
+  /** True when a deposit succeeded after the truck was released / request cancelled. */
+  refundDue: boolean;
+  refundMessage: string | null;
 };
 
 export type PlaceSearchResult = {

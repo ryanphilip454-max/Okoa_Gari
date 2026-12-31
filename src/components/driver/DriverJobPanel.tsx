@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   BellRingIcon,
@@ -28,6 +29,7 @@ import type {
   DriverOfferRequest,
 } from "@/lib/driver/jobs";
 import { TRUCK_TYPE_LABELS } from "@/lib/driver/trucks";
+import { useCoalescedTrigger } from "@/lib/realtime/useCoalescedTrigger";
 import styles from "./DriverJobPanel.module.css";
 
 type DriverJobPanelProps = {
@@ -178,10 +180,12 @@ export function DriverJobPanel({
   const job = state.job;
   const offerId = offer?.id ?? null;
 
-  const refetch = useCallback(async () => {
+  // Single-flight + short trailing debounce so Realtime bursts never stack
+  // overlapping server-action POSTs and starve job-action requests of sockets.
+  const refetch = useCoalescedTrigger(async () => {
     const result = await getDriverState();
     if (result.ok) onStateChange(result.state);
-  }, [onStateChange]);
+  });
 
   // Realtime delivery with refetch on reconnect and tab visibility.
   useEffect(() => {
@@ -477,8 +481,13 @@ export function DriverJobPanel({
             <span className={styles.countdownLabel}>for deposit</span>
           </div>
           <p className={styles.notice} role="status">
-            The customer has 5 minutes to pay the {kes(job.depositAmount)} deposit.
-            Do not start the trip yet — the trip begins once the deposit is paid.
+            The customer has 5 minutes to pay the {kes(job.depositAmount)} deposit
+            via M-Pesa in their app. Do not start the trip yet — the trip begins
+            once the deposit is confirmed. See{" "}
+            <Link href="/driver/payments" className={styles.inlineLink}>
+              Payments
+            </Link>{" "}
+            for status.
           </p>
         </>
       ) : null}
@@ -533,10 +542,16 @@ export function DriverJobPanel({
           {nextStep.label}
         </Button>
       ) : job.status === "delivered" ? (
-        <p className={styles.notice} role="status">
-          Balance due: {kes(job.totalAmount - job.depositAmount)}. Balance
-          payment and receipt arrive in the next phase.
-        </p>
+        <>
+          <p className={styles.notice} role="status">
+            Balance due from customer:{" "}
+            {kes(job.totalAmount - job.depositAmount)}. The customer pays the
+            balance via M-Pesa in their app.
+          </p>
+          <Link href="/driver/payments" className={styles.paymentsLink}>
+            View job payments
+          </Link>
+        </>
       ) : null}
     </section>
   );

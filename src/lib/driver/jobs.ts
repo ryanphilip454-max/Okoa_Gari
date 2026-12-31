@@ -6,6 +6,7 @@ import type {
   RequestStatus,
 } from "@/lib/customer/types";
 import { isTruckType, type TruckType } from "@/lib/driver/trucks";
+import { sweepStalePendingPayments } from "@/lib/payments/service";
 
 export type DriverOfferRequest = {
   id: string;
@@ -136,6 +137,14 @@ export async function expireDriverStaleState(
     .lt("deposit_due_at", nowIso);
 
   for (const row of overdue ?? []) {
+    // Verify stale pending payments first so a stuck row that Paystack already
+    // confirmed failed does not hold a truck forever, while genuinely pending or
+    // late-succeeded payments always block release.
+    await sweepStalePendingPayments(admin, {
+      truckId,
+      requestId: row.id,
+    });
+
     const { data: payment } = await admin
       .from("payments")
       .select("id")

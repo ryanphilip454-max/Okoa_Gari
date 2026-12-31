@@ -1,19 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  Add01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Clock01Icon,
   Logout01Icon,
   PhoneCallIcon,
+  ReceiptTextIcon,
+  Wallet01Icon,
 } from "@hugeicons/core-free-icons";
 import {
   calculateQuote,
   cancelOpenRequest,
   chooseAnotherTruck,
   createRequestAndOffer,
+  dismissCompletedRequest,
   expireStaleOffer,
   getCustomerState,
 } from "@/app/customer/actions";
@@ -33,6 +38,7 @@ import {
   CUSTOMER_TRACKING_LOCATION_INTERVAL_MS,
   useLiveLocation,
 } from "@/lib/location/useLiveLocation";
+import { useCoalescedTrigger } from "@/lib/realtime/useCoalescedTrigger";
 import { createClient } from "@/lib/supabase/client";
 import type {
   CustomerState,
@@ -43,6 +49,12 @@ import type {
 } from "@/lib/customer/types";
 import { pinLabel } from "@/lib/customer/validation";
 import { TRUCK_TYPE_LABELS } from "@/lib/driver/trucks";
+import {
+  NON_REFUNDABLE_DEPOSIT_NOTE,
+  hasPendingPayment,
+  type PaymentSummary,
+} from "@/lib/payments/types";
+import { MpesaPaymentStep } from "@/components/payments/MpesaPaymentStep";
 import { DetailsStep, type TowDetails } from "./DetailsStep";
 import { LazyTripMap } from "./LazyTripMap";
 import { LocationsStep } from "./LocationsStep";
@@ -66,6 +78,7 @@ type CustomerFlowProps = {
   customerId: string;
   name?: string;
   email?: string;
+  initialPhone?: string;
   initialState: CustomerState;
 };
 
@@ -75,6 +88,9 @@ const EMPTY_STATE: CustomerState = {
   activeOffer: null,
   latestInactiveOffer: null,
   assignedTruck: null,
+  payments: [],
+  refundDue: false,
+  refundMessage: null,
 };
 
 const INITIAL_DETAILS: TowDetails = {
@@ -127,10 +143,15 @@ export function CustomerFlow({
   customerId,
   name,
   email,
+  initialPhone,
   initialState,
 }: CustomerFlowProps) {
   const [state, setState] = useState<CustomerState>(initialState);
   const [step, setStep] = useState<FlowStep>("details");
+  const [dismissedRequestId, setDismissedRequestId] = useState<string | null>(
+    null,
+  );
+  const [depositPaymentPending, setDepositPaymentPending] = useState(false);
   const [details, setDetails] = useState<TowDetails>(INITIAL_DETAILS);
   const [pickup, setPickup] = useState<PlacePin | null>(null);
   const [dropoff, setDropoff] = useState<PlacePin | null>(null);
@@ -142,6 +163,7 @@ export function CustomerFlow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [justCancelled, setJustCancelled] = useState(false);
+  const [startingAnother, setStartingAnother] = useState(false);
   const [nowMs, setNowMs] = useState<number | null>(null);
   const expiredSyncRef = useRef<string | null>(null);
 
@@ -149,10 +171,54 @@ export function CustomerFlow({
   const originLng = state.request?.pickup.lng ?? pickup?.lng;
   const truckType = state.request?.truckType ?? details.type;
 
-  const refetch = useCallback(async () => {
+  const mergePayments = useCallback(
+    (previous: PaymentSummary[], incoming: PaymentSummary[]) => {
+      // Never drop a known pending payment to an empty list from a failed read:
+      // keeping it mounted keeps status polling alive.
+      if (
+        incoming.length === 0 &&
+        previous.some((item) => item.status === "pending")
+      ) {
+        return previous;
+      }
+      return incoming.map((item) => {
+        if (item.failureReason) return item;
+        const prevReason = previous.find((p) => p.id === item.id)?.failureReason;
+        return prevReason ? { ...item, failureReason: prevReason } : item;
+      });
+    },
+    [],
+  );
+
+  const applyServerState = useCallback(
+    (next: CustomerState) => {
+      setState((prev) => {
+        // An active/open request never legitimately becomes `null` in
+        // loadCustomerState (cancelled/released requests are still returned with
+        // their new status), so `request: null` here means a failed read.
+        if (prev.request && !next.request) return prev;
+        return {
+          ...next,
+          payments: mergePayments(prev.payments, next.payments),
+        };
+      });
+    },
+    [mergePayments],
+  );
+
+  // Single-flight + short trailing debounce: a burst of Realtime events must
+  // never stack overlapping server-action POSTs that exhaust browser sockets.
+  const refetch = useCoalescedTrigger(async () => {
     const result = await getCustomerState();
-    if (result.ok) setState(result.state);
-  }, []);
+    if (result.ok) applyServerState(result.state);
+  });
+
+  const handlePaymentStateChange = useCallback(
+    (next: CustomerState) => {
+      applyServerState(next);
+    },
+    [applyServerState],
+  );
 
   // Realtime delivery on requests, offers, assigned truck location and
   // payments, with a refetch on reconnect and tab visibility. No column
@@ -243,9 +309,9 @@ export function CustomerFlow({
     expiredSyncRef.current = countdownKey;
     void (async () => {
       const result = await expireStaleOffer();
-      if (result.ok) setState(result.state);
+      if (result.ok) applyServerState(result.state);
     })();
-  }, [countdownKey, remainingMs]);
+  }, [countdownKey, remainingMs, applyServerState]);
 
   const loadNearby = useCallback(async () => {
     if (originLat === undefined || originLng === undefined) return;
@@ -283,9 +349,13 @@ export function CustomerFlow({
     }
   }, [originLat, originLng, truckType]);
 
+  const dismissedCurrent =
+    state.request !== null && dismissedRequestId === state.request.id;
+  const isCreatingFresh = dismissedCurrent || !state.request;
+
   const view: View = (() => {
     if (justCancelled) return "cancelled";
-    if (!state.request) return step;
+    if (isCreatingFresh || !state.request) return step;
     switch (state.request.status) {
       case "cancelled":
         return "cancelled";
@@ -368,9 +438,10 @@ export function CustomerFlow({
     setError(null);
     setTrucksError(null);
 
-    const result = state.request
-      ? await chooseAnotherTruck({ truckId })
-      : await createRequestAndOffer({
+    const result =
+      state.request && state.request.status === "searching" && !isCreatingFresh
+        ? await chooseAnotherTruck({ truckId })
+        : await createRequestAndOffer({
           ...details,
           type: details.type,
           pickup,
@@ -400,9 +471,10 @@ export function CustomerFlow({
     setBusy(false);
   }
 
-  function handleStartNew() {
+  function resetLocalFlow(dismissedId: string | null) {
+    if (dismissedId) setDismissedRequestId(dismissedId);
     setJustCancelled(false);
-    setState(EMPTY_STATE);
+    setState({ ...EMPTY_STATE });
     setStep("details");
     setDetails(INITIAL_DETAILS);
     setPickup(null);
@@ -412,6 +484,42 @@ export function CustomerFlow({
     setNearby([]);
     setTrucksError(null);
     setError(null);
+    setDepositPaymentPending(false);
+  }
+
+  function handleStartNew() {
+    resetLocalFlow(state.request?.id ?? null);
+  }
+
+  async function handleRequestAnotherTow() {
+    if (
+      !state.request ||
+      state.request.status !== "completed" ||
+      startingAnother
+    ) {
+      return;
+    }
+
+    const completedRequestId = state.request.id;
+    setStartingAnother(true);
+    setError(null);
+
+    try {
+      const result = await dismissCompletedRequest({
+        requestId: completedRequestId,
+      });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      // Server dismissed the job in an HTTP-only cookie so page loads and every
+      // refetch omit it; dismissLocal + reset puts /customer on Step 1 now.
+      resetLocalFlow(completedRequestId);
+    } catch {
+      setError("We could not start a new tow right now. Please try again.");
+    } finally {
+      setStartingAnother(false);
+    }
   }
 
   const accountLabel = name && email ? `${name} (${email})` : (email ?? name);
@@ -622,7 +730,16 @@ export function CustomerFlow({
                     aria-hidden="true"
                   />
                   <span>{formatCountdown(remainingMs)}</span>
-                  <span className={styles.countdownLabel}>to pay deposit</span>
+                  <span className={styles.countdownLabel}>
+                    {depositPaymentPending ||
+                    hasPendingPayment(
+                      state.payments,
+                      "deposit",
+                      state.request.id,
+                    )
+                      ? "payment in progress"
+                      : "to pay deposit"}
+                  </span>
                 </div>
 
                 {state.assignedTruck ? (
@@ -647,12 +764,16 @@ export function CustomerFlow({
                   </div>
                 ) : null}
 
-                <p className={styles.notice} role="status">
-                  Paystack M-Pesa deposit payment will appear here in the next
-                  phase. Pay the {kes(state.request.depositAmount)} deposit
-                  within 5 minutes or the truck is released and you can choose
-                  another one.
-                </p>
+                <MpesaPaymentStep
+                  requestId={state.request.id}
+                  kind="deposit"
+                  amount={state.request.depositAmount}
+                  defaultPhone={initialPhone || "+254"}
+                  payments={state.payments}
+                  notice={NON_REFUNDABLE_DEPOSIT_NOTE}
+                  onStateChange={handlePaymentStateChange}
+                  onPendingChange={setDepositPaymentPending}
+                />
 
                 <dl className={styles.quoteList}>
                   <div className={styles.quoteRow}>
@@ -698,10 +819,35 @@ export function CustomerFlow({
                   leadingIcon={Cancel01Icon}
                   loading={busy}
                   loadingText="Cancelling"
+                  disabled={
+                    depositPaymentPending ||
+                    hasPendingPayment(
+                      state.payments,
+                      "deposit",
+                      state.request.id,
+                    )
+                  }
                   onClick={() => void handleCancel()}
                 >
                   Cancel request
                 </Button>
+                {depositPaymentPending ||
+                hasPendingPayment(
+                  state.payments,
+                  "deposit",
+                  state.request.id,
+                ) ? (
+                  <p className={styles.hintNote} role="note">
+                    Your truck is held while this payment is in progress. Cancel
+                    is unavailable until M-Pesa confirms or declines it.
+                  </p>
+                ) : (
+                  <p className={styles.hint}>
+                    If the deposit is not paid within 5 minutes, the truck is
+                    released so you can choose another one. A pending payment
+                    keeps the truck held.
+                  </p>
+                )}
               </div>
             ) : null}
 
@@ -825,22 +971,44 @@ export function CustomerFlow({
                     </dd>
                   </div>
                 </dl>
-                <p className={styles.notice} role="status">
-                  Balance due:{" "}
-                  {kes(state.request.totalAmount - state.request.depositAmount)}.
-                  Paystack balance payment and your receipt arrive in the next
-                  phase.
-                </p>
+                <MpesaPaymentStep
+                  requestId={state.request.id}
+                  kind="balance"
+                  amount={state.request.totalAmount - state.request.depositAmount}
+                  defaultPhone={initialPhone || "+254"}
+                  payments={state.payments}
+                  onStateChange={handlePaymentStateChange}
+                />
               </div>
             ) : null}
 
             {view === "cancelled" ? (
               <div className={styles.step}>
                 <div className={styles.intro}>
-                  <h2>Request cancelled</h2>
-                  <p>Your request and any pending driver offer were cancelled.</p>
+                  <h2>
+                    {state.refundDue ? "Request closed" : "Request cancelled"}
+                  </h2>
+                  <p>
+                    {state.refundDue
+                      ? "This request is closed and will not be assigned to a driver."
+                      : "Your request and any pending driver offer were cancelled."}
+                  </p>
                 </div>
                 <Badge status="cancelled" />
+                {state.refundDue && state.refundMessage ? (
+                  <div className={styles.refundBox} role="alert">
+                    <h3>Manual refund due</h3>
+                    <p>{state.refundMessage}</p>
+                  </div>
+                ) : null}
+                {state.payments.length > 0 ? (
+                  <Link
+                    href="/customer/payments"
+                    className={styles.secondaryLink}
+                  >
+                    View payment history
+                  </Link>
+                ) : null}
                 <Button
                   type="button"
                   fullWidth
@@ -855,13 +1023,78 @@ export function CustomerFlow({
             {view === "completed" && state.request ? (
               <div className={styles.step}>
                 <div className={styles.intro}>
-                  <h2>Tow completed</h2>
+                  <h2>Tow completed — paid in full</h2>
                   <p>
-                    Payment and receipt for this job will appear here in the next
-                    phase.
+                    Thank you! Your deposit and balance have been paid. Download
+                    or print your receipt anytime.
                   </p>
                 </div>
                 <Badge status="completed" />
+                <dl className={styles.quoteList}>
+                  <div className={styles.quoteRow}>
+                    <dt>Vehicle</dt>
+                    <dd>
+                      {state.request.vehicleReg} · {state.request.vehicleModel}
+                    </dd>
+                  </div>
+                  <div className={styles.quoteRow}>
+                    <dt>Total paid</dt>
+                    <dd>{kes(state.request.totalAmount)}</dd>
+                  </div>
+                  <div className={styles.quoteRow}>
+                    <dt>Deposit paid</dt>
+                    <dd>{kes(state.request.depositAmount)}</dd>
+                  </div>
+                  <div className={styles.quoteRow}>
+                    <dt>Balance paid</dt>
+                    <dd>
+                      {kes(state.request.totalAmount - state.request.depositAmount)}
+                    </dd>
+                  </div>
+                </dl>
+                <div className={styles.linkStack}>
+                  <div className={styles.receiptActionRow}>
+                    <Link
+                      href={`/customer/receipts/${state.request.id}`}
+                      className={styles.primaryLink}
+                    >
+                      <HugeiconsIcon
+                        icon={ReceiptTextIcon}
+                        size={18}
+                        strokeWidth={2}
+                        aria-hidden="true"
+                      />
+                      View &amp; print receipt
+                    </Link>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      leadingIcon={Add01Icon}
+                      loading={startingAnother}
+                      loadingText="Starting new request"
+                      onClick={() => void handleRequestAnotherTow()}
+                    >
+                      Request another tow
+                    </Button>
+                  </div>
+                  <Link
+                    href="/customer/payments"
+                    className={styles.secondaryLink}
+                  >
+                    <HugeiconsIcon
+                      icon={Wallet01Icon}
+                      size={18}
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    />
+                    Payment history
+                  </Link>
+                </div>
+                {error ? (
+                  <p className={styles.error} role="alert">
+                    {error}
+                  </p>
+                ) : null}
               </div>
             ) : null}
 

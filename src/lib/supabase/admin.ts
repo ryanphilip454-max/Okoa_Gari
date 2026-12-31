@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { getSupabaseEnv } from "./env";
+import { supabaseServerFetch } from "./fetch";
 
 /**
  * Server-only Supabase client using the secret key. Bypasses Row Level Security,
@@ -23,6 +24,9 @@ export function createAdminClient() {
     auth: {
       autoRefreshToken: false,
       persistSession: false,
+    },
+    global: {
+      fetch: supabaseServerFetch,
     },
   });
 }

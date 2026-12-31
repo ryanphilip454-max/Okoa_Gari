@@ -23,7 +23,10 @@ export type BadgeStatus =
   | "completed"
   | "cancelled"
   | "awaiting-approval"
-  | "approved";
+  | "approved"
+  | "payment-pending"
+  | "payment-success"
+  | "payment-failed";
 
 type BadgeConfig = {
   label: string;
@@ -86,6 +89,21 @@ const BADGE_CONFIG: Record<BadgeStatus, BadgeConfig> = {
     label: "Approved",
     icon: CheckmarkCircle02Icon,
     className: styles.completed,
+  },
+  "payment-pending": {
+    label: "Pending",
+    icon: Clock01Icon,
+    className: styles.searching,
+  },
+  "payment-success": {
+    label: "Paid",
+    icon: CheckmarkCircle02Icon,
+    className: styles.completed,
+  },
+  "payment-failed": {
+    label: "Failed",
+    icon: Cancel01Icon,
+    className: styles.cancelled,
   },
 };
 

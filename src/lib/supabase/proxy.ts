@@ -7,6 +7,7 @@ import {
   type UserRole,
 } from "@/lib/auth/roles";
 import { getSupabaseEnv } from "./env";
+import { supabaseServerFetch } from "./fetch";
 
 function getRequiredRole(pathname: string): UserRole | null {
   if (
@@ -53,6 +54,9 @@ export async function updateSession(request: NextRequest) {
   // Create a new client for each request; never store it in a module global.
   const { url: supabaseUrl, publishableKey } = getSupabaseEnv();
   const supabase = createServerClient(supabaseUrl, publishableKey, {
+    global: {
+      fetch: supabaseServerFetch,
+    },
     cookies: {
       getAll() {
         return request.cookies.getAll();

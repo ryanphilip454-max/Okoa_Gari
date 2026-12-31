@@ -1,3 +1,4 @@
+import type { MouseEvent } from "react";
 import type { IconSvgElement } from "@hugeicons/react";
 
 export type NavItem = {
@@ -6,5 +7,5 @@ export type NavItem = {
   icon: IconSvgElement;
   href?: string;
   active?: boolean;
-  onClick?: () => void;
+  onClick?: (event: MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => void;
 };

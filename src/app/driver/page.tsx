@@ -4,8 +4,10 @@ import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { DashboardPlaceholder } from "@/components/auth/DashboardPlaceholder";
 import { DriverDashboard } from "@/components/driver/DriverDashboard";
+import { RoleNav } from "@/components/navigation/RoleNav";
 import { getProfileForUser } from "@/lib/auth/profile";
 import { getHomePath, getSignInPath } from "@/lib/auth/roles";
+import { sweepStalePendingPayments } from "@/lib/payments/service";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   EMPTY_DRIVER_JOB_STATE,
@@ -58,18 +60,25 @@ async function DriverDashboardPage() {
     truck = toTruckSummary(truckRow);
   }
 
-  const initialJobState = truck
-    ? await loadDriverJobState(createAdminClient(), truck.id, userId)
-    : EMPTY_DRIVER_JOB_STATE;
+  let initialJobState = EMPTY_DRIVER_JOB_STATE;
+  if (truck) {
+    const admin = createAdminClient();
+    await sweepStalePendingPayments(admin, { truckId: truck.id });
+    initialJobState = await loadDriverJobState(admin, truck.id, userId);
+  }
 
   return (
-    <DriverDashboard
-      driverId={userId}
-      name={profileResult.profile.fullName ?? undefined}
-      email={typeof data.claims.email === "string" ? data.claims.email : undefined}
-      truck={truck}
-      initialJobState={initialJobState}
-    />
+    <RoleNav role="driver" active="home">
+      <DriverDashboard
+        driverId={userId}
+        name={profileResult.profile.fullName ?? undefined}
+        email={
+          typeof data.claims.email === "string" ? data.claims.email : undefined
+        }
+        truck={truck}
+        initialJobState={initialJobState}
+      />
+    </RoleNav>
   );
 }
 

@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { cookies } from "next/headers";
 import { CUSTOMER_CONFIG } from "./config";
 import type {
   AssignedTruck,
@@ -9,6 +10,7 @@ import type {
   RequestSummary,
 } from "./types";
 import { isTruckType, type TruckType } from "@/lib/driver/trucks";
+import { listPaymentsForRequest } from "@/lib/payments/service";
 
 const EMPTY_STATE: CustomerState = {
   request: null,
@@ -16,7 +18,32 @@ const EMPTY_STATE: CustomerState = {
   activeOffer: null,
   latestInactiveOffer: null,
   assignedTruck: null,
+  payments: [],
+  refundDue: false,
+  refundMessage: null,
 };
+
+const RECENT_COMPLETED_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+// Cookie-backed dismissal of completed jobs on /customer so "Request another tow"
+// survives page reloads without changing the database schema. HTTP-only, written
+// only by the dismissCompletedRequest Server Action after an ownership check.
+export const DISMISSED_COMPLETED_COOKIE = "okoa_dismissed_completed_jobs";
+export const MAX_DISMISSED_COMPLETED_IDS = 30;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function parseDismissedCompletedIds(
+  raw: string | undefined | null,
+): string[] {
+  if (!raw) return [];
+  const ids = new Set<string>();
+  for (const part of raw.split(",")) {
+    const id = part.trim();
+    if (UUID_PATTERN.test(id)) ids.add(id);
+  }
+  return [...ids].slice(-MAX_DISMISSED_COMPLETED_IDS);
+}
 
 export function isOpenRequestStatus(value: unknown): value is RequestStatus {
   return (
@@ -131,20 +158,119 @@ export async function expireStaleDepositWindows(
 export async function loadCustomerState(
   admin: SupabaseClient,
   customerId: string,
+  extraDismissedCompletedIds: readonly string[] = [],
 ): Promise<CustomerState> {
-  const { data: requestRow, error: requestError } = await admin
-    .from("requests")
-    .select(
-      "id, status, truck_id, truck_type, vehicle_reg, vehicle_model, problem, pickup_label, pickup_lat, pickup_lng, dropoff_label, dropoff_lat, dropoff_lng, distance_km, total_amount, deposit_amount, deposit_due_at, created_at, updated_at",
-    )
-    .eq("customer_id", customerId)
-    .in("status", [...CUSTOMER_CONFIG.OPEN_REQUEST_STATUSES])
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  const fetchOpenRow = () =>
+    admin
+      .from("requests")
+      .select(
+        "id, status, truck_id, truck_type, vehicle_reg, vehicle_model, problem, pickup_label, pickup_lat, pickup_lng, dropoff_label, dropoff_lat, dropoff_lng, distance_km, total_amount, deposit_amount, deposit_due_at, created_at, updated_at",
+      )
+      .eq("customer_id", customerId)
+      .in("status", [...CUSTOMER_CONFIG.OPEN_REQUEST_STATUSES])
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+  let { data: openRow, error: requestError } = await fetchOpenRow();
+  if (requestError) {
+    // One short retry smooths over transient network blips before giving up.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    ({ data: openRow, error: requestError } = await fetchOpenRow());
+  }
 
   if (requestError) return EMPTY_STATE;
-  if (!requestRow || !isOpenRequestStatus(requestRow.status)) return EMPTY_STATE;
+
+  let requestRow = openRow ?? null;
+  if (!requestRow) {
+    // Surface a just-finished job so the completed view and its receipt link stay
+    // visible after payment and page reloads. `completed` is intentionally not in
+    // OPEN_REQUEST_STATUSES so it never blocks starting a new request.
+    const sinceIso = new Date(
+      Date.now() - RECENT_COMPLETED_WINDOW_MS,
+    ).toISOString();
+    const cookieStore = await cookies();
+    const dismissedCompletedIds = [
+      ...new Set([
+        ...parseDismissedCompletedIds(
+          cookieStore.get(DISMISSED_COMPLETED_COOKIE)?.value,
+        ),
+        ...extraDismissedCompletedIds,
+      ]),
+    ].filter((id) => UUID_PATTERN.test(id));
+
+    let completedQuery = admin
+      .from("requests")
+      .select(
+        "id, status, truck_id, truck_type, vehicle_reg, vehicle_model, problem, pickup_label, pickup_lat, pickup_lng, dropoff_label, dropoff_lat, dropoff_lng, distance_km, total_amount, deposit_amount, deposit_due_at, created_at, updated_at",
+      )
+      .eq("customer_id", customerId)
+      .eq("status", "completed")
+      .gt("updated_at", sinceIso)
+      .order("updated_at", { ascending: false });
+
+    if (dismissedCompletedIds.length > 0) {
+      completedQuery = completedQuery.not(
+        "id",
+        "in",
+        `(${dismissedCompletedIds.join(",")})`,
+      );
+    }
+
+    const { data: completedRow } = await completedQuery
+      .limit(1)
+      .maybeSingle();
+    requestRow = completedRow ?? null;
+  }
+
+  let lateRefundRequest = false;
+  if (!requestRow) {
+    // A late deposit that succeeded after release/cancellation stays visible so
+    // the customer always sees the manual refund notice and reference.
+    const { data: cancelledCandidates } = await admin
+      .from("requests")
+      .select("id")
+      .eq("customer_id", customerId)
+      .eq("status", "cancelled")
+      .order("updated_at", { ascending: false })
+      .limit(20);
+
+    const candidateIds = (cancelledCandidates ?? []).map(
+      (row) => row.id as string,
+    );
+    if (candidateIds.length) {
+      const { data: paidDepositRows } = await admin
+        .from("payments")
+        .select("request_id")
+        .in("request_id", candidateIds)
+        .eq("kind", "deposit")
+        .eq("status", "success");
+
+      const paidRequestIds = new Set(
+        (paidDepositRows ?? []).map((row) => row.request_id as string),
+      );
+      const lateRequestId = candidateIds.find((id) => paidRequestIds.has(id));
+      if (lateRequestId) {
+        const { data: cancelledRow } = await admin
+          .from("requests")
+          .select(
+            "id, status, truck_id, truck_type, vehicle_reg, vehicle_model, problem, pickup_label, pickup_lat, pickup_lng, dropoff_label, dropoff_lat, dropoff_lng, distance_km, total_amount, deposit_amount, deposit_due_at, created_at, updated_at",
+          )
+          .eq("id", lateRequestId)
+          .eq("customer_id", customerId)
+          .eq("status", "cancelled")
+          .maybeSingle();
+        if (cancelledRow) {
+          requestRow = cancelledRow;
+          lateRefundRequest = true;
+        }
+      }
+    }
+  }
+
+  if (!requestRow || (!isOpenRequestStatus(requestRow.status) && requestRow.status !== "completed" && requestRow.status !== "cancelled")) {
+    return EMPTY_STATE;
+  }
 
   const { data: offerRows } = await admin
     .from("job_offers")
@@ -272,6 +398,7 @@ export async function loadCustomerState(
   if (
     requestRow.truck_id &&
     (requestRow.status === "delivered" ||
+      requestRow.status === "completed" ||
       CUSTOMER_CONFIG.ACTIVE_JOB_STATUSES.includes(
         requestRow.status as (typeof CUSTOMER_CONFIG.ACTIVE_JOB_STATUSES)[number],
       ))
@@ -299,5 +426,26 @@ export async function loadCustomerState(
       .find((offer) => offer.status === "rejected" || offer.status === "expired") ??
     null;
 
-  return { request, offers, activeOffer, latestInactiveOffer, assignedTruck };
+  const payments = await listPaymentsForRequest(admin, requestRow.id);
+  const paidDeposit = payments.find(
+    (payment) => payment.kind === "deposit" && payment.status === "success",
+  );
+  const refundDue = Boolean(
+    lateRefundRequest && requestRow.status === "cancelled" && paidDeposit,
+  );
+  const refundMessage =
+    refundDue && paidDeposit
+      ? `Your deposit was paid, but the truck had already been released or this request was cancelled, so it is now closed. A manual refund is due to your M-Pesa line — please quote payment reference ${paidDeposit.reference}.`
+      : null;
+
+  return {
+    request,
+    offers,
+    activeOffer,
+    latestInactiveOffer,
+    assignedTruck,
+    payments,
+    refundDue,
+    refundMessage,
+  };
 }

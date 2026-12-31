@@ -1,0 +1,181 @@
+.box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-5) var(--space-4);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface);
+}
+
+.headerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.titleGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.boxEyebrow {
+  color: var(--color-accent-text);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.amountLabel {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.amount {
+  color: var(--color-navy);
+  font-size: var(--text-2xl);
+  font-weight: var(--font-weight-extrabold);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  padding: var(--space-3) var(--space-4);
+  border-left: 3px solid var(--color-orange);
+  border-radius: var(--radius-control);
+  background-color: var(--color-accent-soft);
+  color: var(--color-navy);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+
+.pendingBox,
+.failedBox,
+.successBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+  border-radius: var(--radius-control);
+}
+
+.pendingBox {
+  border: 1px solid var(--color-warning-text);
+  background-color: var(--color-warning-soft);
+  color: var(--color-navy);
+}
+
+.failedBox {
+  border: 1px solid var(--color-danger);
+  background-color: var(--color-danger-soft);
+  color: var(--color-danger-text);
+}
+
+.successBox {
+  border: 1px solid var(--color-success);
+  background-color: var(--color-success-soft);
+  color: var(--color-success-text);
+}
+
+.statusHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.statusHeader h3 {
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+
+.orangeIcon {
+  color: var(--color-accent-text);
+  flex-shrink: 0;
+}
+
+.dangerIcon {
+  color: var(--color-danger-text);
+  flex-shrink: 0;
+}
+
+.successIcon {
+  color: var(--color-success-text);
+  flex-shrink: 0;
+}
+
+.bodyText {
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+
+.metaList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface);
+  min-width: 0;
+}
+
+.metaRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  min-width: 0;
+}
+
+.metaRow dt {
+  color: var(--color-text-secondary);
+}
+
+.metaRow dd {
+  color: var(--color-navy);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.reference {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.hint {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+}
+
+.formStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.error {
+  color: var(--color-danger-text);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 768px) {
+  .box {
+    padding: var(--space-5) var(--space-6);
+  }
+}
