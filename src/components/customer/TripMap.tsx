@@ -1,7 +1,7 @@
 "use client";
 
 import "leaflet/dist/leaflet.css";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import L from "leaflet";
 import {
   MapContainer,
@@ -13,6 +13,7 @@ import {
 } from "react-leaflet";
 import { CUSTOMER_CONFIG } from "@/lib/customer/config";
 import type { LatLng } from "@/lib/customer/types";
+import type { CurrentLeg, RoutePoint } from "@/lib/tracking/types";
 import styles from "./TripMap.module.css";
 
 export type MapField = "pickup" | "dropoff";
@@ -20,13 +21,23 @@ export type MapField = "pickup" | "dropoff";
 export type TripMapProps = {
   pickup: LatLng | null;
   dropoff: LatLng | null;
-  route: [number, number][];
+  /** Single planned route used by quote/location picking views. */
+  route?: RoutePoint[];
+  /** Planned truck to pickup road leg. */
+  plannedToPickup?: RoutePoint[];
+  /** Planned pickup to drop-off road leg. */
+  plannedToDropoff?: RoutePoint[];
+  /** Actual recorded truck path from request_locations. */
+  travelled?: RoutePoint[];
+  /** Which planned leg is highlighted as current. */
+  currentLeg?: CurrentLeg;
   activeField: MapField;
   onMapClick: (point: LatLng) => void;
   onMarkerDrag: (field: MapField, point: LatLng) => void;
   readOnly?: boolean;
   truckLocation?: LatLng | null;
   customerLocation?: LatLng | null;
+  showLegend?: boolean;
 };
 
 const pickupIcon = L.divIcon({
@@ -73,51 +84,77 @@ function MapClickHandler({
 function MapView({
   pickup,
   dropoff,
-  route,
+  fitRoutes,
 }: {
   pickup: LatLng | null;
   dropoff: LatLng | null;
-  route: [number, number][];
+  fitRoutes: RoutePoint[][];
 }) {
   const map = useMap();
   const pickupLat = pickup?.lat;
   const pickupLng = pickup?.lng;
   const dropoffLat = dropoff?.lat;
   const dropoffLng = dropoff?.lng;
+  const fitRoutesRef = useRef(fitRoutes);
 
   useEffect(() => {
-    const points: [number, number][] = route.length
-      ? route
-      : [
-          pickupLat !== undefined && pickupLng !== undefined
-            ? ([pickupLat, pickupLng] as [number, number])
-            : null,
-          dropoffLat !== undefined && dropoffLng !== undefined
-            ? ([dropoffLat, dropoffLng] as [number, number])
-            : null,
-        ].filter((point): point is [number, number] => point !== null);
+    fitRoutesRef.current = fitRoutes;
+  }, [fitRoutes]);
+
+  // Fit bounds only when endpoints change or a planned route first appears,
+  // never on every live GPS point appended to the travelled path.
+  const fitKey = `${pickupLat ?? ""},${pickupLng ?? ""}|${dropoffLat ?? ""},${dropoffLng ?? ""}|${fitRoutes
+    .map((r) => (r.length > 1 ? "1" : "0"))
+    .join("")}`;
+
+  useEffect(() => {
+    const points: RoutePoint[] = [];
+    for (const route of fitRoutesRef.current) {
+      if (route.length > 1) points.push(...route);
+    }
+    if (points.length === 0) {
+      if (pickupLat !== undefined && pickupLng !== undefined) {
+        points.push([pickupLat, pickupLng]);
+      }
+      if (dropoffLat !== undefined && dropoffLng !== undefined) {
+        points.push([dropoffLat, dropoffLng]);
+      }
+    }
 
     if (points.length > 1) {
       map.fitBounds(L.latLngBounds(points), { padding: [28, 28], maxZoom: 15 });
     } else if (points.length === 1) {
       map.setView(points[0], 14);
     }
-  }, [map, pickupLat, pickupLng, dropoffLat, dropoffLng, route]);
+  }, [map, fitKey, pickupLat, pickupLng, dropoffLat, dropoffLng]);
 
   return null;
 }
 
+const EMPTY_ROUTE: RoutePoint[] = [];
+
 export default function TripMap({
   pickup,
   dropoff,
-  route,
+  route = EMPTY_ROUTE,
+  plannedToPickup = EMPTY_ROUTE,
+  plannedToDropoff = EMPTY_ROUTE,
+  travelled = EMPTY_ROUTE,
+  currentLeg = "none",
   activeField,
   onMapClick,
   onMarkerDrag,
   readOnly = false,
   truckLocation = null,
   customerLocation = null,
+  showLegend = false,
 }: TripMapProps) {
+  const hasPlannedSegments =
+    plannedToPickup.length > 1 || plannedToDropoff.length > 1;
+  const showSingleRoute = !hasPlannedSegments && route.length > 1;
+  const toPickupActive = currentLeg === "to_pickup";
+  const toDropoffActive = currentLeg === "to_dropoff";
+
   return (
     <div className={styles.wrapper}>
       <MapContainer
@@ -132,13 +169,64 @@ export default function TripMap({
           maxZoom={19}
         />
         {!readOnly ? <MapClickHandler onMapClick={onMapClick} /> : null}
-        <MapView pickup={pickup} dropoff={dropoff} route={route} />
-        {route.length > 1 ? (
+        <MapView
+          pickup={pickup}
+          dropoff={dropoff}
+          fitRoutes={[route, plannedToPickup, plannedToDropoff, travelled]}
+        />
+
+        {showSingleRoute ? (
           <Polyline
             positions={route}
             pathOptions={{ color: "#0b1f3a", weight: 5, opacity: 0.9 }}
           />
         ) : null}
+
+        {plannedToPickup.length > 1 ? (
+          <Polyline
+            positions={plannedToPickup}
+            pathOptions={
+              toPickupActive
+                ? { color: "#0b1f3a", weight: 6, opacity: 0.95 }
+                : {
+                    color: "#0b1f3a",
+                    weight: 4,
+                    opacity: 0.45,
+                    dashArray: "8 8",
+                  }
+            }
+          />
+        ) : null}
+
+        {plannedToDropoff.length > 1 ? (
+          <Polyline
+            positions={plannedToDropoff}
+            pathOptions={
+              toDropoffActive
+                ? { color: "#0b1f3a", weight: 6, opacity: 0.95 }
+                : {
+                    color: "#0b1f3a",
+                    weight: 4,
+                    opacity: 0.45,
+                    dashArray: "8 8",
+                  }
+            }
+          />
+        ) : null}
+
+        {travelled.length > 1 ? (
+          <Polyline
+            positions={travelled}
+            pathOptions={{
+              color: "#ff6b1a",
+              weight: 5,
+              opacity: 1,
+              dashArray: "2 10",
+              lineCap: "round",
+            }}
+          />
+        ) : null}
+
         {pickup ? (
           <Marker
             position={[pickup.lat, pickup.lng]}
@@ -190,6 +278,35 @@ export default function TripMap({
           />
         ) : null}
       </MapContainer>
+
+      {showLegend ? (
+        <div className={styles.legend} aria-label="Map legend">
+          {currentLeg !== "none" ? (
+            <span className={styles.legendItem}>
+              <span
+                className={`${styles.legendLine} ${styles.legendCurrent}`}
+                aria-hidden="true"
+              />
+              <span>Current leg</span>
+            </span>
+          ) : null}
+          <span className={styles.legendItem}>
+            <span
+              className={`${styles.legendLine} ${styles.legendPlanned}`}
+              aria-hidden="true"
+            />
+            <span>Planned route</span>
+          </span>
+          <span className={styles.legendItem}>
+            <span
+              className={`${styles.legendLine} ${styles.legendTravelled}`}
+              aria-hidden="true"
+            />
+            <span>Actual path</span>
+          </span>
+        </div>
+      ) : null}
+
       {!readOnly ? (
         <p className={styles.caption}>
           Tap the map to set {activeField === "pickup" ? "pickup" : "drop-off"},

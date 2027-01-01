@@ -1,6 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isTruckType, TRUCK_TYPE_LABELS } from "@/lib/driver/trucks";
 import { sweepStalePendingPayments } from "@/lib/payments/service";
+import { loadTravelledRoute } from "@/lib/tracking/locations";
+import type { RoutePoint } from "@/lib/tracking/types";
 import {
   toPaymentSummary,
   type PaymentSummary,
@@ -63,6 +65,10 @@ export type DriverJobDetail = {
   problem: string;
   pickupLabel: string;
   dropoffLabel: string;
+  pickupLat: number;
+  pickupLng: number;
+  dropoffLat: number;
+  dropoffLng: number;
   distanceKm: number;
   totalAmount: number;
   depositAmount: number;
@@ -71,6 +77,7 @@ export type DriverJobDetail = {
   balancePaid: boolean;
   plate: string;
   payments: PaymentSummary[];
+  travelledRoute: RoutePoint[];
 };
 
 /**
@@ -177,7 +184,7 @@ export async function getDriverJobDetail(
   const { data: requestRow } = await admin
     .from("requests")
     .select(
-      "id, receipt_no, customer_id, truck_id, status, truck_type, vehicle_reg, vehicle_model, problem, pickup_label, dropoff_label, distance_km, total_amount, deposit_amount, created_at, updated_at",
+      "id, receipt_no, customer_id, truck_id, status, truck_type, vehicle_reg, vehicle_model, problem, pickup_label, pickup_lat, pickup_lng, dropoff_label, dropoff_lat, dropoff_lng, distance_km, total_amount, deposit_amount, created_at, updated_at",
     )
     .eq("id", requestId)
     .eq("truck_id", truck.id)
@@ -218,6 +225,11 @@ export async function getDriverJobDetail(
     payments.some((p) => p.kind === "balance" && p.status === "success") ||
     requestStatus === "completed";
 
+  const travelledRoute = await loadTravelledRoute(
+    admin,
+    requestRow.id as string,
+  );
+
   return {
     requestId: requestRow.id as string,
     receiptNo: Number(requestRow.receipt_no),
@@ -234,6 +246,10 @@ export async function getDriverJobDetail(
     problem: requestRow.problem as string,
     pickupLabel: requestRow.pickup_label as string,
     dropoffLabel: requestRow.dropoff_label as string,
+    pickupLat: Number(requestRow.pickup_lat),
+    pickupLng: Number(requestRow.pickup_lng),
+    dropoffLat: Number(requestRow.dropoff_lat),
+    dropoffLng: Number(requestRow.dropoff_lng),
     distanceKm: Number(requestRow.distance_km),
     totalAmount,
     depositAmount,
@@ -242,5 +258,7 @@ export async function getDriverJobDetail(
     balancePaid,
     plate: truck.plate as string,
     payments,
+    travelledRoute,
   };
 }
+

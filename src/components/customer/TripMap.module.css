@@ -62,6 +62,48 @@
   line-height: var(--leading-normal);
 }
 
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.legendLine {
+  display: inline-block;
+  width: 24px;
+  height: 0;
+  flex-shrink: 0;
+  border-top-color: var(--color-navy);
+}
+
+.legendCurrent {
+  border-top-width: 4px;
+  border-top-style: solid;
+}
+
+.legendPlanned {
+  border-top-width: 3px;
+  border-top-style: dashed;
+  opacity: 0.7;
+}
+
+.legendTravelled {
+  border-top-width: 4px;
+  border-top-color: var(--color-orange);
+  border-top-style: dotted;
+}
+
 @media (min-width: 768px) {
   .map {
     height: 380px;

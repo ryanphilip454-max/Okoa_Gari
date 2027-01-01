@@ -1,5 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isTruckType, TRUCK_TYPE_LABELS } from "@/lib/driver/trucks";
+import { loadTravelledRoute } from "@/lib/tracking/locations";
+import type { RoutePoint } from "@/lib/tracking/types";
 import {
   isPaymentKind,
   isPaymentStatus,
@@ -16,7 +18,7 @@ const PAYMENT_COLUMNS =
   "id, request_id, kind, amount, phone, reference, status, paid_at, created_at";
 
 const REQUEST_HISTORY_COLUMNS =
-  "id, receipt_no, customer_id, truck_id, status, truck_type, vehicle_reg, vehicle_model, pickup_label, dropoff_label, distance_km, total_amount, deposit_amount, created_at, updated_at";
+  "id, receipt_no, customer_id, truck_id, status, truck_type, vehicle_reg, vehicle_model, pickup_label, pickup_lat, pickup_lng, dropoff_label, dropoff_lat, dropoff_lng, distance_km, total_amount, deposit_amount, created_at, updated_at";
 
 type RequestHistoryRow = {
   id: string;
@@ -28,7 +30,11 @@ type RequestHistoryRow = {
   vehicle_reg: string;
   vehicle_model: string;
   pickup_label: string;
+  pickup_lat: number;
+  pickup_lng: number;
   dropoff_label: string;
+  dropoff_lat: number;
+  dropoff_lng: number;
   distance_km: number;
   total_amount: number;
   deposit_amount: number;
@@ -82,12 +88,17 @@ export type ReceiptData = {
   vehicleReg: string;
   vehicleModel: string;
   pickupLabel: string;
+  pickupLat: number;
+  pickupLng: number;
   dropoffLabel: string;
+  dropoffLat: number;
+  dropoffLng: number;
   distanceKm: number;
   totalAmount: number;
   depositAmount: number;
   balanceAmount: number;
   payments: PaymentSummary[];
+  travelledRoute: RoutePoint[];
 };
 
 export function formatReceiptNumber(receiptNo: number): string {
@@ -418,6 +429,8 @@ export async function getCustomerReceipt(
     };
   });
 
+  const travelledRoute = await loadTravelledRoute(admin, request.id);
+
   return {
     requestId: request.id,
     receiptNo: Number(request.receipt_no),
@@ -436,12 +449,17 @@ export async function getCustomerReceipt(
     vehicleReg: request.vehicle_reg,
     vehicleModel: request.vehicle_model,
     pickupLabel: request.pickup_label,
+    pickupLat: Number(request.pickup_lat),
+    pickupLng: Number(request.pickup_lng),
     dropoffLabel: request.dropoff_label,
+    dropoffLat: Number(request.dropoff_lat),
+    dropoffLng: Number(request.dropoff_lng),
     distanceKm: Number(request.distance_km),
     totalAmount: request.total_amount,
     depositAmount: request.deposit_amount,
     balanceAmount: request.total_amount - request.deposit_amount,
     payments,
+    travelledRoute,
   };
 }
 

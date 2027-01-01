@@ -33,9 +33,11 @@ function readPosition(): Promise<GeolocationPosition> {
 export function TruckPanel({
   truck,
   hasActiveJob,
+  locationPaused = false,
 }: {
   truck: TruckSummary;
   hasActiveJob: boolean;
+  locationPaused?: boolean;
 }) {
   const [isAvailable, setIsAvailable] = useState(truck.isAvailable);
   const [isBusy, setIsBusy] = useState(false);
@@ -49,6 +51,7 @@ export function TruckPanel({
   const { status: locationStatus, message: locationMessage } = useLiveLocation({
     enabled: isAvailable || hasActiveJob,
     intervalMs,
+    paused: locationPaused,
     onPermissionDenied: () => {
       if (hasActiveJob) return;
       void (async () => {
@@ -123,9 +126,10 @@ export function TruckPanel({
     }
   }
 
-  const displayedError = error ?? locationMessage;
-  const displayedNotice =
-    hasActiveJob && (isAvailable || locationStatus === "sharing")
+  const displayedError = error ?? (locationPaused ? null : locationMessage);
+  const displayedNotice = locationPaused
+    ? "Demo simulation is on. Real GPS location sharing is paused."
+    : hasActiveJob && (isAvailable || locationStatus === "sharing")
       ? "Sharing your location about every 10 seconds during this job. Keep this page open."
       : notice;
 

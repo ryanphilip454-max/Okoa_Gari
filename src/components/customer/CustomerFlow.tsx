@@ -61,6 +61,12 @@ import { LocationsStep } from "./LocationsStep";
 import { QuoteStep } from "./QuoteStep";
 import { TrucksStep } from "./TrucksStep";
 import type { MapField } from "./TripMap";
+import { usePlannedRoutes } from "@/lib/tracking/usePlannedRoutes";
+import {
+  toTravelRoute,
+  useRequestLocations,
+} from "@/lib/tracking/useRequestLocations";
+import { currentLegForStatus } from "@/lib/tracking/types";
 import styles from "./CustomerFlow.module.css";
 
 type FlowStep = "details" | "locations" | "quote" | "trucks";
@@ -99,6 +105,15 @@ const INITIAL_DETAILS: TowDetails = {
   problem: "",
   type: "flatbed",
 };
+
+const TRACKED_MAP_STATUSES = [
+  "awaiting_deposit",
+  "accepted",
+  "on_the_way",
+  "arrived",
+  "towing",
+  "delivered",
+];
 
 const ACTIVE_HEADINGS: Record<string, string> = {
   accepted: "Deposit paid — driver preparing",
@@ -533,6 +548,27 @@ export function CustomerFlow({
           : view === "trucks"
             ? 4
             : null;
+
+  const request = state.request;
+  const requestStatus = request?.status ?? "";
+  const showRouteMap =
+    request !== null &&
+    !isCreatingFresh &&
+    TRACKED_MAP_STATUSES.includes(requestStatus);
+  const trackedRequestId = showRouteMap && request ? request.id : null;
+  const truckPoint =
+    state.assignedTruck?.lat != null && state.assignedTruck?.lng != null
+      ? { lat: state.assignedTruck.lat, lng: state.assignedTruck.lng }
+      : null;
+  const planned = usePlannedRoutes({
+    requestId: trackedRequestId,
+    pickup: showRouteMap ? (request?.pickup ?? null) : null,
+    dropoff: showRouteMap ? (request?.dropoff ?? null) : null,
+    truck: truckPoint,
+  });
+  const { points: locationPoints } = useRequestLocations(trackedRequestId);
+  const travelled = toTravelRoute(locationPoints);
+  const currentLeg = currentLegForStatus(requestStatus);
   const acceptedOffer = state.offers.find(
     (offer) => offer.status === "accepted",
   );
@@ -799,11 +835,16 @@ export function CustomerFlow({
                 <LazyTripMap
                   pickup={state.request.pickup}
                   dropoff={state.request.dropoff}
-                  route={[]}
+                  plannedToPickup={planned.truckToPickup}
+                  plannedToDropoff={planned.pickupToDropoff}
+                  travelled={travelled}
+                  currentLeg={currentLeg}
                   activeField="pickup"
                   onMapClick={() => undefined}
                   onMarkerDrag={() => undefined}
                   readOnly
+                  showLegend
+                  truckLocation={truckPoint}
                 />
 
                 {error ? (
@@ -911,19 +952,16 @@ export function CustomerFlow({
                 <LazyTripMap
                   pickup={state.request.pickup}
                   dropoff={state.request.dropoff}
-                  route={[]}
+                  plannedToPickup={planned.truckToPickup}
+                  plannedToDropoff={planned.pickupToDropoff}
+                  travelled={travelled}
+                  currentLeg={currentLeg}
                   activeField="pickup"
                   onMapClick={() => undefined}
                   onMarkerDrag={() => undefined}
                   readOnly
-                  truckLocation={
-                    state.assignedTruck?.lat !== null &&
-                    state.assignedTruck?.lng !== null &&
-                    state.assignedTruck?.lat !== undefined &&
-                    state.assignedTruck?.lng !== undefined
-                      ? { lat: state.assignedTruck.lat, lng: state.assignedTruck.lng }
-                      : null
-                  }
+                  showLegend
+                  truckLocation={truckPoint}
                 />
 
                 <dl className={styles.quoteList}>
@@ -971,6 +1009,20 @@ export function CustomerFlow({
                     </dd>
                   </div>
                 </dl>
+                <LazyTripMap
+                  pickup={state.request.pickup}
+                  dropoff={state.request.dropoff}
+                  plannedToPickup={planned.truckToPickup}
+                  plannedToDropoff={planned.pickupToDropoff}
+                  travelled={travelled}
+                  currentLeg={currentLeg}
+                  activeField="pickup"
+                  onMapClick={() => undefined}
+                  onMarkerDrag={() => undefined}
+                  readOnly
+                  showLegend
+                  truckLocation={truckPoint}
+                />
                 <MpesaPaymentStep
                   requestId={state.request.id}
                   kind="balance"

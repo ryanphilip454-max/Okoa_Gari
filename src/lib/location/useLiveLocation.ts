@@ -86,10 +86,13 @@ export function useLiveLocation({
   enabled,
   intervalMs,
   onPermissionDenied,
+  paused = false,
 }: {
   enabled: boolean;
   intervalMs: number;
   onPermissionDenied?: () => void;
+  /** When true, real GPS reads and update_my_location writes are paused. */
+  paused?: boolean;
 }) {
   const [status, setStatus] = useState<LiveLocationStatus>("idle");
   const [message, setMessage] = useState<string | null>(null);
@@ -101,7 +104,12 @@ export function useLiveLocation({
   }, [onPermissionDenied]);
 
   useEffect(() => {
-    if (!enabled || typeof navigator === "undefined" || !navigator.geolocation) {
+    if (
+      !enabled ||
+      paused ||
+      typeof navigator === "undefined" ||
+      !navigator.geolocation
+    ) {
       return;
     }
 
@@ -208,7 +216,7 @@ export function useLiveLocation({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       void releaseWakeLock();
     };
-  }, [enabled, intervalMs]);
+  }, [enabled, intervalMs, paused]);
 
   // Use window (not navigator) for the environment check: Node 24 defines a
   // global navigator object without geolocation, which would make SSR render
@@ -219,11 +227,12 @@ export function useLiveLocation({
     !navigator.geolocation;
 
   return {
-    status: (enabled ? status : "idle") as LiveLocationStatus,
-    message: !enabled
+    status: (enabled && !paused ? status : "idle") as LiveLocationStatus,
+    message: !enabled || paused
       ? unsupported
         ? "This browser does not support location sharing."
         : null
       : message,
   };
 }
+

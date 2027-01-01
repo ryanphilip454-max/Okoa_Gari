@@ -8,6 +8,7 @@ import { Badge, type BadgeStatus } from "@/components/Badge";
 import { Card } from "@/components/Card";
 import { PageContainer } from "@/components/PageContainer";
 import { RoleNav } from "@/components/navigation/RoleNav";
+import { RequestRouteMap } from "@/components/tracking/RequestRouteMap";
 import { kes } from "@/components/jobs/format";
 import { getProfileForUser } from "@/lib/auth/profile";
 import { getHomePath, getSignInPath } from "@/lib/auth/roles";
@@ -279,6 +280,19 @@ async function DriverJobDetailsContent({ params }: DriverJobPageProps) {
                     </dl>
                   </section>
                 </div>
+              </div>
+            </Card>
+
+            <Card className={`${historyStyles.card} ${historyStyles.noPrint}`}>
+              <div className={historyStyles.cardStack}>
+                <h2 className={historyStyles.sectionTitle}>
+                  Trip route &amp; actual path
+                </h2>
+                <RequestRouteMap
+                  pickup={{ lat: job.pickupLat, lng: job.pickupLng }}
+                  dropoff={{ lat: job.dropoffLat, lng: job.dropoffLng }}
+                  travelled={job.travelledRoute}
+                />
               </div>
             </Card>
 

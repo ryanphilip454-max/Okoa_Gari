@@ -26,6 +26,15 @@ type DriverDashboardProps = {
   initialJobHistoryHasMore: boolean;
 };
 
+const SIMULATION_ENABLED =
+  process.env.NEXT_PUBLIC_ENABLE_SIMULATION === "true";
+
+const SIMULATION_MOVEMENT_STATUSES = new Set([
+  "accepted",
+  "on_the_way",
+  "towing",
+]);
+
 export function DriverDashboard({
   driverId,
   name,
@@ -36,6 +45,7 @@ export function DriverDashboard({
   initialJobHistoryHasMore,
 }: DriverDashboardProps) {
   const [jobState, setJobState] = useState<DriverJobState>(initialJobState);
+  const [simulating, setSimulating] = useState(false);
   const accountLabel = name && email ? `${name} (${email})` : (email ?? name);
   const hasActiveJob =
     jobState.job !== null &&
@@ -76,6 +86,9 @@ export function DriverDashboard({
                   truckId={truck.id}
                   state={jobState}
                   onStateChange={setJobState}
+                  simulationEnabled={SIMULATION_ENABLED}
+                  simulating={simulating}
+                  onSimulatingChange={setSimulating}
                 />
                 {!jobState.offer && !jobState.job ? (
                   <p className={styles.idle} role="status">
@@ -86,7 +99,15 @@ export function DriverDashboard({
               </Card>
 
               <Card className={styles.card}>
-                <TruckPanel truck={truck} hasActiveJob={hasActiveJob} />
+                <TruckPanel
+                  truck={truck}
+                  hasActiveJob={hasActiveJob}
+                  locationPaused={
+                    simulating &&
+                    jobState.job !== null &&
+                    SIMULATION_MOVEMENT_STATUSES.has(jobState.job.status)
+                  }
+                />
               </Card>
             </>
           ) : (

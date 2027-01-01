@@ -8,6 +8,7 @@ import { Badge } from "@/components/Badge";
 import { Card } from "@/components/Card";
 import { PageContainer } from "@/components/PageContainer";
 import { PrintButton } from "@/components/payments/PrintButton";
+import { RequestRouteMap } from "@/components/tracking/RequestRouteMap";
 import { RoleNav } from "@/components/navigation/RoleNav";
 import { kes } from "@/components/jobs/format";
 import { getProfileForUser } from "@/lib/auth/profile";
@@ -283,6 +284,22 @@ async function ReceiptContent({ params }: ReceiptPageProps) {
                     </ul>
                   )}
                 </section>
+              </div>
+            </Card>
+
+            <Card className={`${styles.card} ${styles.noPrint}`}>
+              <div className={styles.sectionBlock}>
+                <h2 className={styles.sectionTitle}>
+                  Trip route &amp; actual path
+                </h2>
+                <RequestRouteMap
+                  pickup={{ lat: receipt.pickupLat, lng: receipt.pickupLng }}
+                  dropoff={{
+                    lat: receipt.dropoffLat,
+                    lng: receipt.dropoffLng,
+                  }}
+                  travelled={receipt.travelledRoute}
+                />
               </div>
             </Card>
 

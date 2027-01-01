@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -30,6 +30,13 @@ import type {
 } from "@/lib/driver/jobs";
 import { TRUCK_TYPE_LABELS } from "@/lib/driver/trucks";
 import { useCoalescedTrigger } from "@/lib/realtime/useCoalescedTrigger";
+import { buildSimulationPoints } from "@/lib/tracking/route";
+import { currentLegForStatus } from "@/lib/tracking/types";
+import { usePlannedRoutes } from "@/lib/tracking/usePlannedRoutes";
+import {
+  toTravelRoute,
+  useRequestLocations,
+} from "@/lib/tracking/useRequestLocations";
 import styles from "./DriverJobPanel.module.css";
 
 type DriverJobPanelProps = {
@@ -37,6 +44,9 @@ type DriverJobPanelProps = {
   truckId: string;
   state: DriverJobState;
   onStateChange: (state: DriverJobState) => void;
+  simulationEnabled?: boolean;
+  simulating?: boolean;
+  onSimulatingChange?: (value: boolean) => void;
 };
 
 const NEXT_STEP: Partial<
@@ -56,6 +66,22 @@ const BADGE_FOR_STATUS = {
   towing: "towing",
   delivered: "delivered",
 } as const;
+
+const TRACKED_MAP_STATUSES = [
+  "awaiting_deposit",
+  "accepted",
+  "on_the_way",
+  "arrived",
+  "towing",
+  "delivered",
+];
+
+const SIMULATION_SWITCH_STATUSES = [
+  "accepted",
+  "on_the_way",
+  "arrived",
+  "towing",
+];
 
 /** Plays a short alert tone and vibrates where the browser allows it. */
 function playNewOfferAlert() {
@@ -102,12 +128,26 @@ function playNewOfferAlert() {
   }
 }
 
+type RoutePoint = [number, number];
+
 function TripSummary({
   offer,
   customerLocation = null,
+  plannedToPickup = [],
+  plannedToDropoff = [],
+  travelled = [],
+  currentLeg = "none",
+  showLegend = false,
+  truckLocation = null,
 }: {
   offer: DriverOfferRequest | DriverJob;
   customerLocation?: DriverJob["customerLocation"];
+  plannedToPickup?: RoutePoint[];
+  plannedToDropoff?: RoutePoint[];
+  travelled?: RoutePoint[];
+  currentLeg?: "to_pickup" | "to_dropoff" | "none";
+  showLegend?: boolean;
+  truckLocation?: { lat: number; lng: number } | null;
 }) {
   return (
     <>
@@ -151,11 +191,16 @@ function TripSummary({
       <LazyTripMap
         pickup={offer.pickup}
         dropoff={offer.dropoff}
-        route={[]}
+        plannedToPickup={plannedToPickup}
+        plannedToDropoff={plannedToDropoff}
+        travelled={travelled}
+        currentLeg={currentLeg}
         activeField="pickup"
         onMapClick={() => undefined}
         onMarkerDrag={() => undefined}
         readOnly
+        showLegend={showLegend}
+        truckLocation={truckLocation}
         customerLocation={customerLocation}
       />
     </>
@@ -167,18 +212,173 @@ export function DriverJobPanel({
   truckId,
   state,
   onStateChange,
+  simulationEnabled = false,
+  simulating = false,
+  onSimulatingChange,
 }: DriverJobPanelProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const [nowMs, setNowMs] = useState<number | null>(null);
+  const [truckPoint, setTruckPoint] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
+  const [finishedLegKey, setFinishedLegKey] = useState("");
+  const simCursorRef = useRef<{ key: string; index: number }>({
+    key: "",
+    index: 0,
+  });
   const alertedOfferRef = useRef<string | null>(null);
   const syncedExpiryRef = useRef<string | null>(null);
 
   const offer = state.offer;
   const job = state.job;
   const offerId = offer?.id ?? null;
+  const jobId = job?.id ?? null;
+
+  const requestStatus = job?.status ?? offer?.request.status ?? "";
+  const requestId = job?.id ?? offer?.requestId ?? null;
+  const pickup = job?.pickup ?? offer?.request.pickup ?? null;
+  const dropoff = job?.dropoff ?? offer?.request.dropoff ?? null;
+  const currentLeg = currentLegForStatus(requestStatus);
+  const trackedRequestId =
+    requestId && TRACKED_MAP_STATUSES.includes(requestStatus)
+      ? requestId
+      : null;
+
+  const planned = usePlannedRoutes({
+    requestId: requestId && requestStatus !== "cancelled" ? requestId : null,
+    pickup,
+    dropoff,
+    truck: truckPoint,
+  });
+  const { points: locationPoints } = useRequestLocations(trackedRequestId);
+  const travelled = useMemo(
+    () => toTravelRoute(locationPoints),
+    [locationPoints],
+  );
+
+  const simRoute = useMemo(() => {
+    if (currentLeg === "to_pickup") return planned.truckToPickup;
+    if (currentLeg === "to_dropoff") return planned.pickupToDropoff;
+    return [];
+  }, [currentLeg, planned.truckToPickup, planned.pickupToDropoff]);
+  const simPoints = useMemo(() => buildSimulationPoints(simRoute), [simRoute]);
+  const simLegKey = jobId && currentLeg !== "none" ? `${jobId}:${currentLeg}` : "";
+  const legFinished = simLegKey !== "" && finishedLegKey === simLegKey;
+  const routeLoading = simLegKey !== "" && simPoints.length < 2;
+  const movementLegAvailable =
+    simLegKey !== "" && simPoints.length > 1 && !legFinished;
+
+  // Demo simulation: advances the truck along the current planned leg via
+  // update_my_location every 2 seconds. Never changes job status. Stops at the
+  // end of the leg, on non-movement legs, and when the job ends.
+  useEffect(() => {
+    if (!simulationEnabled || !simulating) return;
+
+    if (!simLegKey) {
+      const stopTimer = setTimeout(() => onSimulatingChange?.(false), 0);
+      return () => clearTimeout(stopTimer);
+    }
+
+    // Route for this leg is still loading; start once it arrives.
+    if (simPoints.length < 2) return;
+
+    let cancelled = false;
+    let inFlight = false;
+    const supabase = createClient();
+
+    if (simCursorRef.current.key !== simLegKey) {
+      simCursorRef.current = { key: simLegKey, index: 0 };
+    }
+
+    async function pushPoint(index: number): Promise<void> {
+      if (cancelled || inFlight) return;
+      const point = simPoints[Math.min(index, simPoints.length - 1)];
+      if (!point) return;
+      inFlight = true;
+      try {
+        const { error } = await supabase.rpc("update_my_location", {
+          p_lat: point[0],
+          p_lng: point[1],
+        });
+        if (!cancelled && !error) {
+          setTruckPoint({ lat: point[0], lng: point[1] });
+        }
+      } finally {
+        inFlight = false;
+      }
+    }
+
+    if (simCursorRef.current.index >= simPoints.length - 1) {
+      void pushPoint(simPoints.length - 1).then(() => {
+        if (!cancelled) {
+          setFinishedLegKey(simLegKey);
+          onSimulatingChange?.(false);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void pushPoint(simCursorRef.current.index);
+
+    const timer = setInterval(() => {
+      if (cancelled || inFlight) return;
+      const nextIndex = simCursorRef.current.index + 1;
+      simCursorRef.current = { key: simLegKey, index: nextIndex };
+      const isLast = nextIndex >= simPoints.length - 1;
+      if (isLast) clearInterval(timer);
+      void pushPoint(nextIndex).then(() => {
+        if (isLast && !cancelled) {
+          setFinishedLegKey(simLegKey);
+          onSimulatingChange?.(false);
+        }
+      });
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [simulationEnabled, simulating, simLegKey, simPoints, onSimulatingChange]);
+
+  // Ensure pausing resumes real GPS if this panel unmounts mid-simulation.
+  useEffect(() => {
+    if (!simulating) return;
+    return () => {
+      onSimulatingChange?.(false);
+    };
+  }, [simulating, onSimulatingChange]);
+
+  // Load the truck's stored location for the map and route anchor.
+  useEffect(() => {
+    if (!truckId) return;
+    let cancelled = false;
+    async function loadTruck() {
+      const supabase = createClient();
+      const { data } = await supabase
+        .from("trucks")
+        .select("lat, lng")
+        .eq("id", truckId)
+        .maybeSingle();
+      if (
+        !cancelled &&
+        data &&
+        typeof data.lat === "number" &&
+        typeof data.lng === "number"
+      ) {
+        setTruckPoint({ lat: data.lat, lng: data.lng });
+      }
+    }
+    void loadTruck();
+    return () => {
+      cancelled = true;
+    };
+  }, [truckId]);
 
   // Single-flight + short trailing debounce so Realtime bursts never stack
   // overlapping server-action POSTs and starve job-action requests of sockets.
@@ -216,6 +416,25 @@ export function DriverJobPanel({
       { event: "*", schema: "public", table: "payments" },
       () => {
         void refetch();
+      },
+    );
+
+    channel.on(
+      "postgres_changes",
+      { event: "UPDATE", schema: "public", table: "trucks" },
+      (payload) => {
+        const row = payload.new as {
+          id?: unknown;
+          lat?: unknown;
+          lng?: unknown;
+        };
+        if (
+          row.id === truckId &&
+          typeof row.lat === "number" &&
+          typeof row.lng === "number"
+        ) {
+          setTruckPoint({ lat: row.lat, lng: row.lng });
+        }
       },
     );
 
@@ -368,7 +587,15 @@ export function DriverJobPanel({
           <span className={styles.countdownLabel}>remaining</span>
         </div>
 
-        <TripSummary offer={offer.request} />
+        <TripSummary
+          offer={offer.request}
+          plannedToPickup={planned.truckToPickup}
+          plannedToDropoff={planned.pickupToDropoff}
+          travelled={travelled}
+          currentLeg={currentLeg}
+          showLegend
+          truckLocation={truckPoint}
+        />
 
         {error ? (
           <p className={styles.error} role="alert">
@@ -513,13 +740,23 @@ export function DriverJobPanel({
         <StatusTimeline currentStatus={job.status} />
       ) : null}
 
-      <TripSummary offer={job} customerLocation={job.customerLocation} />
+      <TripSummary
+        offer={job}
+        customerLocation={job.customerLocation}
+        plannedToPickup={planned.truckToPickup}
+        plannedToDropoff={planned.pickupToDropoff}
+        travelled={travelled}
+        currentLeg={currentLeg}
+        showLegend
+        truckLocation={truckPoint}
+      />
 
       {showTracking ? (
         <div className={styles.liveNote}>
           <p className={styles.hint}>
-            Keep this page open to share your location about every 10 seconds
-            during the job. Live tracking works only while the app is open.
+            {simulating
+              ? "Demo simulation is running and real GPS sharing is paused. Keep this page open."
+              : "Keep this page open to share your location about every 10 seconds during the job. Live tracking works only while the app is open."}
           </p>
         </div>
       ) : null}
@@ -528,6 +765,47 @@ export function DriverJobPanel({
         <p className={styles.error} role="alert">
           {error}
         </p>
+      ) : null}
+
+      {simulationEnabled &&
+      SIMULATION_SWITCH_STATUSES.includes(job.status) ? (
+        <div className={styles.simulationBox}>
+          <Button
+            type="button"
+            role="switch"
+            aria-checked={simulating}
+            variant={simulating ? "secondary" : "primary"}
+            fullWidth
+            disabled={!simulating && !movementLegAvailable}
+            onClick={() => onSimulatingChange?.(!simulating)}
+          >
+            Simulate trip
+          </Button>
+          <p className={styles.simulationStatus} role="status">
+            {simulating && movementLegAvailable
+              ? `Simulation is on: moving along the ${
+                  currentLeg === "to_dropoff"
+                    ? "pickup to drop-off"
+                    : "truck to pickup"
+                } leg every 2 seconds.`
+              : simulating
+                ? routeLoading
+                  ? "Simulation is on and waiting for the planned route…"
+                  : "Stopping simulation for this stop…"
+                : legFinished
+                  ? "Leg finished. Simulation stopped automatically and job status did not change."
+                  : routeLoading
+                    ? "Loading the planned leg before simulation can start…"
+                    : !simLegKey
+                      ? "Simulation is off while parked at pickup. Tap Start towing, then turn Simulate trip on for the drop-off leg."
+                      : "Simulation is off."}
+          </p>
+          <p className={styles.hint}>
+            Demo only: moves along the current planned leg and stops at the end
+            of the leg or when the job ends. Real GPS updates pause while
+            simulation is on, and job status never changes automatically.
+          </p>
+        </div>
       ) : null}
 
       {nextStep ? (
